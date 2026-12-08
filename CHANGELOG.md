@@ -1,5 +1,25 @@
 # Changelog
 
+## Unreleased: TURBOlenza reads a turbolenza.mesh file; Kutta point selection
+
+### Added
+- **Grid family `MeshFile`.** It reads a multi-block mesh from a turbolenza.mesh file (`CaseSettings::mesh_file`), for example ENIGMAgrid's 20-block star / OH grid. The general solver solves it on the mesh as read; there is no exit-mesh rebuild.
+  - The boundary conditions come from the segment kinds, so periodic lines without blade walls are handled.
+  - Chord, pitch and stagger come from the file's LE and TE tags. The start of β_out is the mean TE wall direction between x/c 0.95 and 0.99.
+- **Where the Kutta condition is applied (`KuttaPoint`, general solver).** Three choices:
+  - the file's TE tags (the default, unchanged);
+  - N wall nodes upstream of the TE tag along each wall;
+  - the wall node nearest to a given x/c.
+  - With the last two, a round TE whose tags share one node can run the Kutta condition.
+- **Designer.**
+  - The Mesh page has the family "turbolenza.mesh file (general solver)", with a file picker and the Kutta point controls.
+  - The preview draws the blocks and marks the Kutta nodes.
+  - The contour and loading windows draw mesh-file runs block by block.
+- **Tests.** `test_general_kutta_point`, `test_case_mesh_file`, and the mesh `tests/turbolenza/meshes/naca65_star20_nobl.turbolenza.mesh.json`.
+
+### Not yet
+- Saving a mesh-file run, mesh studies on it, and viscous, rotating or stream-surface mesh-file cases are refused with a message.
+
 ## Unreleased: symmetric-airfoil discharge-angle fix (coefficient discretization); faster CI
 
 ### Fixed

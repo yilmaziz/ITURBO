@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <cmath>
 #include <format>
+#include <limits>
 #include <numbers>
 #include <utility>
 
@@ -21,6 +22,72 @@ using detail::nan;
 namespace {
 
 std::size_t z(int k) noexcept { return static_cast<std::size_t>(k); }
+
+/// The wall chain of one surface (general_wall_chain) with, per node, the index axis along its wall (0: zeta = i on a
+/// JMin / JMax face, 1: eta = j on an IMin / IMax face), taken from the segment the member lies on.
+struct ChainNode
+{
+    int node = -1, axis = 0;
+};
+
+std::vector<ChainNode> wall_chain(const GeneralOperator& op, int blade, Surface surface)
+{
+    const GeneralMesh& mesh = op.mesh();
+    const EdgeTag* le = nullptr;
+    const EdgeTag* te = nullptr;
+    for (const EdgeTag& t : mesh.tags)
+        if (t.blade == blade && t.surface == surface) (t.edge == EdgeKind::Leading ? le : te) = &t;
+    if (!le || !te)
+        throw GeneralOperatorError(std::format("blade {} {} surface: no leading- and trailing-edge tag to chain its wall",
+                                               blade, mesh_surface_name(surface)));
+    // the node classes of the surface's wall, neighbours along its segments
+    std::vector<std::vector<int>> adj(z(op.n_nodes()));
+    std::vector<ChainNode> member(z(op.n_nodes()));
+    for (std::size_t sidx = 0; sidx < mesh.segments.size(); ++sidx) {
+        const FaceSegment& seg = mesh.segments[sidx];
+        if (seg.kind != SegmentKind::Blade || seg.blade != blade || seg.surface != surface) continue;
+        const int axis = seg.face == BlockFace::IMin || seg.face == BlockFace::IMax ? 1 : 0;
+        const std::vector<int> nodes = op.segment_nodes(static_cast<int>(sidx));
+        for (std::size_t k = 0; k < nodes.size(); ++k) {
+            const int r = op.representative(nodes[k]);
+            if (member[z(r)].node < 0) member[z(r)] = {nodes[k], axis};
+            if (k == 0) continue;
+            const int q = op.representative(nodes[k - 1]);
+            if (q == r) continue;
+            auto link = [&](int a, int b) {
+                if (std::find(adj[z(a)].begin(), adj[z(a)].end(), b) == adj[z(a)].end()) adj[z(a)].push_back(b);
+            };
+            link(q, r);
+            link(r, q);
+        }
+    }
+    const int start = op.representative(op.node(le->block, le->i, le->j));
+    const int goal = op.representative(op.node(te->block, te->i, te->j));
+    if (member[z(start)].node < 0 || member[z(goal)].node < 0)
+        throw GeneralOperatorError(std::format("blade {} {} surface: a tag is not on the surface's blade segments", blade,
+                                               mesh_surface_name(surface)));
+    // breadth first from the leading edge; the surface's wall is one chain, so the path is the chain
+    std::vector<int> parent(z(op.n_nodes()), -2);
+    std::vector<int> queue{start};
+    parent[z(start)] = -1;
+    for (std::size_t q = 0; q < queue.size(); ++q)
+        for (int n : adj[z(queue[q])])
+            if (parent[z(n)] == -2) {
+                parent[z(n)] = queue[q];
+                queue.push_back(n);
+            }
+    if (parent[z(goal)] == -2)
+        throw GeneralOperatorError(std::format("blade {} {} surface: its blade segments do not join the leading- and "
+                                               "trailing-edge tags",
+                                               blade, mesh_surface_name(surface)));
+    std::vector<ChainNode> chain;
+    for (int n = goal; n != -1; n = parent[z(n)]) chain.push_back(member[z(n)]);
+    std::reverse(chain.begin(), chain.end());
+    // the tags themselves as the chain's ends (the node the tag names, as the Tags kind uses)
+    chain.front().node = op.node(le->block, le->i, le->j);
+    chain.back().node = op.node(te->block, te->i, te->j);
+    return chain;
+}
 
 Field as_field(const std::vector<double>& v)
 {
@@ -36,7 +103,14 @@ double theta_angular_speed(double angular_speed, RotationSense sense) noexcept
     return sense == RotationSense::AlongTheta ? angular_speed : -angular_speed;
 }
 
-GeneralTrailingEdge general_trailing_edge(const GeneralOperator& op)
+std::vector<int> general_wall_chain(const GeneralOperator& op, int blade, Surface surface)
+{
+    std::vector<int> out;
+    for (const ChainNode& c : wall_chain(op, blade, surface)) out.push_back(c.node);
+    return out;
+}
+
+GeneralTrailingEdge general_trailing_edge(const GeneralOperator& op, const KuttaPoint& point)
 {
     const GeneralMesh& mesh = op.mesh();
     const EdgeTag* ss = nullptr;
@@ -57,11 +131,76 @@ GeneralTrailingEdge general_trailing_edge(const GeneralOperator& op)
                                                "trailing-edge tag; the mesh has {} and {}",
                                                n_ss, n_ps));
     GeneralTrailingEdge te;
+    te.kind = point.kind;
     te.suction = op.node(ss->block, ss->i, ss->j);
     te.pressure = op.node(ps->block, ps->i, ps->j);
-    if (te.suction == te.pressure)
-        throw GeneralOperatorError("the suction and pressure trailing-edge tags name one node: Eq. 5-34 compares two nodes");
     const double pitch = mesh.pitch;
+    // the chordwise coordinate (KuttaPoint): (m, r theta) of a node of blade b, theta taken back to the reference blade
+    auto position = [&](int g, int blade) {
+        return std::array<double, 2>{op.m(g), op.r(g) * (op.y(g) - static_cast<double>(blade) * pitch)};
+    };
+    std::optional<std::array<double, 4>> chord;  // LE point, TE - LE
+    {
+        const EdgeTag* le[2] = {nullptr, nullptr};
+        for (const EdgeTag& t : mesh.tags)
+            if (t.edge == EdgeKind::Leading && t.blade == (t.surface == Surface::Suction ? ss->blade : ps->blade))
+                le[t.surface == Surface::Suction ? 0 : 1] = &t;
+        if (le[0] && le[1]) {
+            const auto a = position(op.node(le[0]->block, le[0]->i, le[0]->j), le[0]->blade);
+            const auto b = position(op.node(le[1]->block, le[1]->i, le[1]->j), le[1]->blade);
+            const auto c = position(te.suction, ss->blade);
+            const auto d = position(te.pressure, ps->blade);
+            const double lm = 0.5 * (a[0] + b[0]), ly = 0.5 * (a[1] + b[1]);
+            const double dm = 0.5 * (c[0] + d[0]) - lm, dy = 0.5 * (c[1] + d[1]) - ly;
+            if (dm * dm + dy * dy > 0.0) chord = std::array<double, 4>{lm, ly, dm, dy};
+        }
+    }
+    auto x_c = [&](int g, int blade) {
+        if (!chord) return nan();
+        const auto p = position(g, blade);
+        const auto& k = *chord;
+        return ((p[0] - k[0]) * k[2] + (p[1] - k[1]) * k[3]) / (k[2] * k[2] + k[3] * k[3]);
+    };
+    int axis_ss = -1, axis_ps = -1;  // -1: the wall direction from the node's place in its block (the tags, as before)
+    if (point.kind != KuttaPointKind::Tags) {
+        if (point.kind == KuttaPointKind::WallNodesUpstream && point.wall_nodes < 1)
+            throw GeneralOperatorError(std::format("Kutta point: wall_nodes = {}: at least 1 (0 is the tags)", point.wall_nodes));
+        if (point.kind == KuttaPointKind::ChordFraction) {
+            if (!(point.x_c > 0.0 && point.x_c <= 1.0))
+                throw GeneralOperatorError(std::format("Kutta point: x/c = {}: it must lie in (0, 1]", point.x_c));
+            if (!chord) throw GeneralOperatorError("Kutta point x/c: the mesh's edge tags give no chord");
+        }
+        auto select = [&](const EdgeTag& tag, int& node, int& axis, int& from_tag) {
+            const std::vector<ChainNode> chain = wall_chain(op, tag.blade, tag.surface);
+            const int last = static_cast<int>(chain.size()) - 1;
+            int k = last;
+            if (point.kind == KuttaPointKind::WallNodesUpstream) {
+                k = last - point.wall_nodes;
+                if (k < 1)
+                    throw GeneralOperatorError(std::format("Kutta point: {} wall nodes upstream of the {} trailing-edge tag "
+                                                           "reach the leading edge (the surface has {} wall nodes)",
+                                                           point.wall_nodes, mesh_surface_name(tag.surface), last + 1));
+            } else {
+                double best = std::numeric_limits<double>::infinity();
+                for (int q = 1; q <= last; ++q) {
+                    const double d = std::abs(x_c(chain[z(q)].node, tag.blade) - point.x_c);
+                    if (d < best) best = d, k = q;
+                }
+            }
+            node = chain[z(k)].node;
+            axis = chain[z(k)].axis;
+            from_tag = last - k;
+        };
+        select(*ss, te.suction, axis_ss, te.suction_from_tag);
+        select(*ps, te.pressure, axis_ps, te.pressure_from_tag);
+    }
+    if (op.representative(te.suction) == op.representative(te.pressure))
+        throw GeneralOperatorError(point.kind == KuttaPointKind::Tags
+                                       ? "the suction and pressure trailing-edge tags name one node: Eq. 5-34 compares two "
+                                         "nodes (choose a Kutta point upstream of the tags)"
+                                       : "the Kutta point selects one node on both surfaces: Eq. 5-34 compares two nodes");
+    te.x_c_suction = x_c(te.suction, ss->blade);
+    te.x_c_pressure = x_c(te.pressure, ps->blade);
     const double th_ss = op.y(te.suction) - static_cast<double>(ss->blade) * pitch;
     const double th_ps = op.y(te.pressure) - static_cast<double>(ps->blade) * pitch;
     te.plus = th_ss > th_ps ? te.suction : te.pressure;
@@ -71,10 +210,10 @@ GeneralTrailingEdge general_trailing_edge(const GeneralOperator& op)
     te.passage_width = r_te * (th_minus + pitch - th_plus);
     if (!(te.passage_width > 0.0))
         throw GeneralOperatorError(std::format("the passage width at the trailing edge is {:.3e} <= 0", te.passage_width));
-    auto along = [&](int g, double& dm, double& cosb) {
+    auto along = [&](int g, int given_axis, double& dm, double& cosb) {
         const auto l = op.location(g);
         const MeshBlock& B = mesh.blocks[z(l[0])];
-        const int axis = (l[1] == 0 || l[1] == B.ni - 1) && !(l[2] == 0 || l[2] == B.nj - 1) ? 1 : 0;
+        const int axis = given_axis >= 0 ? given_axis : (l[1] == 0 || l[1] == B.ni - 1) && !(l[2] == 0 || l[2] == B.nj - 1) ? 1 : 0;
         double best = nan();
         for (int s : {-1, 1}) {
             const auto q = op.step(g, axis, s);
@@ -90,8 +229,8 @@ GeneralTrailingEdge general_trailing_edge(const GeneralOperator& op)
         cosb = std::abs(xt) / std::hypot(xt, yt);
     };
     double dm_p = 0.0, dm_m = 0.0;
-    along(te.plus, dm_p, te.cos_plus);
-    along(te.minus, dm_m, te.cos_minus);
+    along(te.plus, te.plus == te.suction ? axis_ss : axis_ps, dm_p, te.cos_plus);
+    along(te.minus, te.minus == te.suction ? axis_ss : axis_ps, dm_m, te.cos_minus);
     te.dm = 0.5 * (dm_p + dm_m);
     return te;
 }
@@ -307,7 +446,7 @@ GeneralSolution solve_general(std::shared_ptr<const GeneralOperator> op, const G
     if (!(std::isfinite(c.mdot) && c.mdot > 0.0))
         throw GeneralOperatorError(std::format("the mass flow per depth is {}: it must be positive", c.mdot));
     c.source = op->rotation_source(c.omega);
-    if (config.kutta) c.te = general_trailing_edge(*op);
+    if (config.kutta) c.te = general_trailing_edge(*op, config.kutta_point);
     const IterationSettings& it = config.iteration;
     if (it.max_density_iterations < 1) throw GeneralOperatorError("max_density_iterations must be at least 1");
     if (config.kutta && it.max_kutta_iterations < 1) throw GeneralOperatorError("max_kutta_iterations must be at least 1");
@@ -332,7 +471,7 @@ GeneralSolution solve_general(std::shared_ptr<const GeneralOperator> op, const G
             throw GeneralOperatorError("the rebuilt mesh changes the inlet or outlet nodes");
         std::optional<GeneralTrailingEdge> te;
         if (config.kutta) {
-            te = general_trailing_edge(*next);
+            te = general_trailing_edge(*next, config.kutta_point);
             if (te->suction != c.te->suction || te->pressure != c.te->pressure)
                 throw GeneralOperatorError("the rebuilt mesh moves the trailing-edge tags to other nodes");
         }

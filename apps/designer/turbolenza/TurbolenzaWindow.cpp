@@ -467,7 +467,7 @@ void TurbolenzaWindow::runFinished()
     status_->setText(run_status_->text());
     report_->setText(QString::fromStdString(T::format_run_report(r)));
     updateLivePlot(true);  // the one history, drawn once more with its final status
-    if (r.solution) openPostWindows();
+    if (r.solution || r.mesh_file) openPostWindows();
 }
 
 void TurbolenzaWindow::updateRunButtons()
@@ -864,6 +864,20 @@ void TurbolenzaWindow::showContours()
 void TurbolenzaWindow::redrawContours()
 {
     if (!contour_plot_) return;
+    if (result_ && result_->mesh_file) {  // not in v1: a mesh-file run, block by block
+        const auto& d = *result_->mesh_file;
+        const bool mach = contour_field_->currentIndex() == 1;
+        const QString title = QString("%1: β_out %2° (mesh file)%3")
+                                  .arg(mach ? "Relative Mach number" : "Static pressure [Pa]")
+                                  .arg(d.exit_angle * kDeg, 0, 'f', 3)
+                                  .arg(result_->converged ? "" : "  [NOT CONVERGED]");
+        contour_bl_->setEnabled(false);
+        contour_plot_->setInfo({});
+        Tl::drawMeshFileContours(contour_plot_, d, mach ? Tl::ContourField::Mach : Tl::ContourField::Pressure, bands_->value(),
+                                 isolines_->isChecked(), title, contour_grid_->isChecked());
+        contour_plot_->setBadge({});
+        return;
+    }
     if (!result_ || !result_->solution) {
         contour_plot_->setBadge({no_solution_note_.isEmpty() ? QString("no solution yet: run a case") : no_solution_note_, 1});
         contour_plot_->setInfo({});  // no readout without the solution it belongs to
@@ -929,6 +943,24 @@ void TurbolenzaWindow::showLoading()
 void TurbolenzaWindow::redrawLoading()
 {
     if (!loading_plot_) return;
+    if (result_ && result_->mesh_file) {  // not in v1: a mesh-file run, along the wall chains
+        const auto& d = *result_->mesh_file;
+        const int q = loading_q_->currentIndex();
+        const QString what = q == 0 ? "Blade-surface Mach number" : q == 1 ? "Blade-surface static pressure" : "Blade-surface pressure coefficient";
+        loading_inviscid_->setEnabled(false);
+        Tl::LoadingOverlays ov;
+        ov.dunavant1955 = loading_dunavant_->isChecked();
+        ov.aungier_fig5_6 = loading_fig56_->isChecked();
+        ov.aungier_fig5_7 = loading_fig57_->isChecked();
+        Tl::drawMeshFileLoading(loading_plot_, d, q == 0 ? Tl::LoadingQuantity::Mach : q == 1 ? Tl::LoadingQuantity::Pressure : Tl::LoadingQuantity::DunavantS,
+                                QString("%1: β_out %2° (mesh file)%3").arg(what).arg(d.exit_angle * kDeg, 0, 'f', 3).arg(result_->converged ? "" : "  [NOT CONVERGED]"),
+                                ov);
+        loading_dunavant_->setEnabled(q != 1);
+        loading_fig56_->setEnabled(q == 0);
+        loading_fig57_->setEnabled(q == 0);
+        loading_plot_->setBadge({});
+        return;
+    }
     if (!result_ || !result_->solution) {
         loading_plot_->setBadge({no_solution_note_.isEmpty() ? QString("no solution yet: run a case") : no_solution_note_, 1});
         loading_plot_->update();
@@ -1115,6 +1147,11 @@ void TurbolenzaWindow::saveDialog()
 {
     if (!result_ || !run_case_) {
         QMessageBox::information(this, "TURBOlenza", "There is no run to save yet.");
+        return;
+    }
+    if (result_->mesh_file) {
+        QMessageBox::information(this, "TURBOlenza", "Saving a mesh-file run is not implemented yet (the report on the Run page "
+                                                     "holds its numbers).");
         return;
     }
     const QString dir = QFileDialog::getExistingDirectory(this, "Save the TURBOlenza results into");
@@ -1315,7 +1352,7 @@ bool TurbolenzaWindow::loadSavedRun(const QString& dir, QStringList& notes)
     redrawLoading();
     redrawBoundaryLayer();
     status_->setText(run_status_->text());
-    if (family_->currentIndex() == 2) schedulePreview();
+    if (family_->currentIndex() >= 2) schedulePreview();
     else generateMesh();
     notes.prepend(r ? QString("loaded: the inputs and the solution of %1").arg(dir) : QString("loaded: the inputs of %1").arg(dir));
     return true;
@@ -1385,7 +1422,7 @@ bool TurbolenzaWindow::loadOlderRun(const QString& dir, QStringList& notes)
     redrawBoundaryLayer();
     run_status_->setText(QString("loaded the inputs of %1: %2").arg(dir, no_solution_note_));
     status_->setText(run_status_->text());
-    if (family_->currentIndex() == 2) schedulePreview();
+    if (family_->currentIndex() >= 2) schedulePreview();
     else generateMesh();
     notes.prepend(QString("loaded the inputs of the older run %1: %2 inputs restored").arg(dir).arg(in.present.size()));
     return true;

@@ -24,11 +24,14 @@
 #include "turbolenza/Diffusion.hpp"
 #include "turbolenza/Field.hpp"
 #include "turbolenza/Flow.hpp"
+#include "turbolenza/GeneralMesh.hpp"
+#include "turbolenza/KuttaPoint.hpp"
 #include "turbolenza/Grid.hpp"
 #include "turbolenza/GridData.hpp"
 #include "turbolenza/HGridMesh.hpp"
 #include "turbolenza/TeHypothesis.hpp"
 
+#include <array>
 #include <atomic>
 #include <map>
 #include <memory>
@@ -56,8 +59,14 @@ enum class RowMotion { Stationary, Rotating };              ///< "stationary", "
 /// n_passage x n_eta) and the Aungier solver (Solver.hpp), bit for bit.  EnigmaHGrid: ENIGMAgrid's H-grid with the
 /// Kutta column at a fixed axial position x_K (HGridMesh.hpp; layout inside: Aungier's blade stations x_F, x_K inside
 /// the passage, the default; touching: 4d0a13c's walls from the LE split to the TE split), solved by the general solver (GeneralSolver.hpp); the
-/// grid_level / n_passage / n_eta / edge_nodes settings are not used by it.
-enum class GridFamily { Aungier, EnigmaHGrid };             ///< "aungier", "enigma_hgrid"
+/// grid_level / n_passage / n_eta / edge_nodes settings are not used by it.  MeshFile (not in v1): a multi-block mesh
+/// read from a turbolenza.mesh file (MeshFormat.hpp, docs/turbolenza/mesh_format.md), any topology the format allows
+/// (an OH / star grid whose blade is a closed wall inside the passage and whose periodic segments carry no wall
+/// included), solved by the general solver on the FIXED mesh: its inlet and outlet relation psi_x + T_f psi_y = 0
+/// holds on boundaries of any direction (GeneralOperator.hpp), so nothing is rebuilt during the Kutta loop.  The
+/// geometry is the file's alone (chord, pitch, stagger from its edge tags; the BladeGen section is not used); the
+/// Kutta point is settings.kutta_point.  Planar or not as the file's r, b say; stationary, inviscid, wall-speed Kutta.
+enum class GridFamily { Aungier, EnigmaHGrid, MeshFile };   ///< "aungier", "enigma_hgrid", "mesh_file"
 [[nodiscard]] const char* grid_family_name(GridFamily f) noexcept;
 
 /// The most cores the solver may use (the user's safety limit).
@@ -144,6 +153,9 @@ struct CaseSettings
     // outlet lines (in x, chords from the LE / TE point)
     GridFamily grid_family = GridFamily::Aungier;
     HGridSettings hgrid;                             ///< EnigmaHGrid only
+    // 11. not in v1: GridFamily::MeshFile.  Not written to saved runs (export_run refuses a mesh-file run)
+    std::string mesh_file;                           ///< MeshFile: the path of the turbolenza.mesh file
+    KuttaPoint kutta_point;                          ///< MeshFile: where Eq. 5-34 compares (other families: tags only)
 };
 
 /// v1 CaseError: the settings do not make a case.
@@ -313,6 +325,25 @@ struct ViscousData
 };
 
 /// A built case (v1 controller.Case).
+/// Not in v1: the mesh of a GridFamily::MeshFile case and the numbers build_case derived from it (lengths in m, from
+/// (m, r theta) of the nodes: the planar cascade's (x, y)).
+struct MeshFileCase
+{
+    std::string path;
+    GeneralMesh mesh;
+    int nodes = 0, unknowns = 0;        ///< block nodes (interface copies counted per block); the operator's unknowns
+    double chord = 0.0;                 ///< |TE - LE| between the midpoints of the two leading and the two trailing tags
+    double pitch = 0.0;                 ///< r pitch at the first inlet node
+    double inlet_b = 1.0;               ///< b there: the inlet passage height is pitch b
+    double stagger_deg = 0.0;           ///< the chord line from the meridional direction toward +theta
+    double te_angle_deg = 0.0;          ///< the walls' mean direction over x/c 0.95 .. 0.99 (both surfaces): the
+                                        ///< start of the Kutta loop for ExitAngleStart::BladeTeAngle, and kappa_TE of
+                                        ///< a fixed-exit run without an angle
+    std::optional<GeneralTrailingEdge> kutta;  ///< coupled mode: the two nodes of settings.kutta_point
+    std::array<double, 2> kutta_suction{}, kutta_pressure{};  ///< their (m, r theta) [m]
+    std::vector<std::array<double, 2>> suction_wall, pressure_wall;  ///< (m, r theta) [m] LE tag to TE tag (plots)
+};
+
 struct Case
 {
     CaseSettings settings;
@@ -330,6 +361,8 @@ struct Case
     /// GridFamily::EnigmaHGrid: the H-grid passage at the first discharge angle.  `grid` is then its DISPLAY form
     /// (hgrid_display_grid: the H-grid's nodes in Grid form for the plots and reports, not an Aungier grid).
     std::optional<HGridPassage> hgrid;
+    /// GridFamily::MeshFile: the mesh read from settings.mesh_file and what build_case derived from it.
+    std::optional<MeshFileCase> mesh_file;
 };
 
 /// Not in v1: the far exit of a rotating row in the absolute frame (mass averages over eta at the
@@ -430,6 +463,39 @@ struct GostelowData
 };
 
 /// v1 controller.RunResult.
+/// Not in v1: one structured block of a mesh-file solution, (m, r theta) [m] and the node fields, i fastest.
+struct GeneralBlockField
+{
+    std::string name;
+    int ni = 0, nj = 0;
+    std::vector<double> x, y, mach, pressure;
+};
+
+/// Not in v1: one blade surface of a mesh-file solution along its wall chain (general_wall_chain), LE tag to TE tag.
+struct GeneralSurfaceData
+{
+    std::vector<double> x_c;            ///< chordwise, the chord of MeshFileCase
+    std::vector<double> x, y;           ///< (m, r theta) [m]
+    std::vector<double> mach, pressure, W;
+    std::vector<double> dunavant_S;     ///< (Pt1 - p) / q1 of the inlet state; empty without it
+};
+
+/// Not in v1: the solution of a GridFamily::MeshFile run (RunResult::solution stays empty: it is the Aungier-shaped
+/// single grid's form).
+struct MeshFileRunData
+{
+    std::vector<GeneralBlockField> blocks;
+    GeneralSurfaceData suction, pressure_side;
+    double chord = 0.0, pitch = 0.0;    ///< m
+    double inlet_angle = 0.0, exit_angle = 0.0;  ///< rad
+    double mass_flow_per_depth = 0.0;   ///< kg/(m s)
+    double mach_max = 0.0;
+    double inlet_mass_flow_error = 0.0, outlet_mass_flow_error = 0.0;  ///< of the reported evaluation
+    std::optional<GeneralTrailingEdge> kutta;  ///< the Kutta nodes (coupled mode)
+    std::array<double, 2> kutta_suction{}, kutta_pressure{};  ///< their (m, r theta) [m]
+    double W_ss = 0.0, W_ps = 0.0, kutta_residual = 0.0, kutta_normalized = 0.0;  ///< NaN without the Kutta loop
+};
+
 struct RunResult
 {
     std::string case_name;
@@ -452,6 +518,7 @@ struct RunResult
     std::optional<ViscousData> viscous;    ///< a viscous run: its layers and the coupling history
     std::optional<GostelowData> gostelow;  ///< not in v1: a TeCondition::GostelowFairing run
     std::optional<HGridRunData> hgrid;     ///< not in v1: a GridFamily::EnigmaHGrid run (the general solver)
+    std::optional<MeshFileRunData> mesh_file;  ///< not in v1: a GridFamily::MeshFile run (the general solver)
 };
 
 /// v1 build_case: cascade, grid (admissibility checked before any solve), inlet state and the
