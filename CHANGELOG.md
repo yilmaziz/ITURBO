@@ -33,6 +33,8 @@
 - **CI takes about half the time, and still runs every test.**
   - The Release jobs run ctest on all cores (`-j 4`, macOS `-j 3`).
   - The notebooks are one ctest each (`python_notebook.<name>`), so they run side by side.
+  - The two designer self-tests still run alone (`RUN_SERIAL`): their 250 ms preview-debounce check is timing
+    dependent and failed under the parallel load in this PR's first Windows run.
   - The sanitizer build runs in six shards instead of four and uses ccache, restored from main's last run.
   - Measured on main before the change: about 56 min wall time, of which up to 22 min was serial ctest and
     13 to 18 min a rebuild in each sanitizer shard.

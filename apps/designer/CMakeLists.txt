@@ -51,6 +51,10 @@ if(BLADEGEN_BUILD_TESTS)
     add_test(NAME designer_turbolenza_self_test
              COMMAND bladegen_designer --turbolenza-self-test ${CMAKE_BINARY_DIR}/test_output/turbolenza_ui)
     set_tests_properties(designer_turbolenza_self_test PROPERTIES ENVIRONMENT "${_env}" PASS_REGULAR_EXPRESSION "turbolenza self-test OK" TIMEOUT 900)
+    # the self-tests drive the GUI's event loop and the 250 ms H-grid preview debounce; under load the debounce check
+    # fails now and then (docs/turbolenza/ci_tolerances_v1.0.6.md, section 6; PR #13's first Windows run under
+    # ctest -j 4).  RUN_SERIAL: ctest -j runs every other test in parallel and these two alone, as before -j.
+    set_tests_properties(designer_self_test designer_turbolenza_self_test PROPERTIES RUN_SERIAL TRUE)
     add_test(NAME designer_bad_file COMMAND bladegen_designer ${PROJECT_SOURCE_DIR}/README.md --screenshot ${CMAKE_BINARY_DIR}/test_output/bad.png)
     set_tests_properties(designer_bad_file PROPERTIES ENVIRONMENT "${_env}" WILL_FAIL TRUE TIMEOUT 120)
 endif()
