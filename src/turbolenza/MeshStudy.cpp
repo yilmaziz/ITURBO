@@ -68,6 +68,8 @@ MeshStudyResult run_mesh_study(const CaseSettings& base, const BladeSection& sec
                                const MeshStudyCallbacks& callbacks, const std::atomic<bool>* cancel,
                                const StreamSurfaceBlade* stream)
 {
+    if (base.grid_family == GridFamily::MeshFile)  // not in v1: one file is one mesh
+        throw std::invalid_argument("a mesh study needs grid levels: the mesh-file family has one mesh (its file)");
     MeshStudyResult out;
     for (std::size_t k = 0; k < levels.size(); ++k) {
         if (cancel && cancel->load()) {

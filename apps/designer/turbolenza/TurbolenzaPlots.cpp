@@ -884,4 +884,223 @@ void drawStudyLoading(PlotWidget* w, const std::vector<T::MeshStudyEntry>& level
     w->commit(true);
 }
 
+// --- not in v1: a turbolenza.mesh file (GridFamily::MeshFile) ------------------------------------------------
+
+namespace {
+
+// the blade outline of a mesh-file case: the suction wall LE -> TE, the pressure wall TE -> LE, in chords
+QPolygonF fileBlade(const std::vector<std::array<double, 2>>& ss, const std::vector<std::array<double, 2>>& ps, double c,
+                    double dy)
+{
+    QPolygonF b;
+    for (const auto& p : ss) b << QPointF(p[0] / c, p[1] / c + dy);
+    for (auto it = ps.rbegin(); it != ps.rend(); ++it) b << QPointF((*it)[0] / c, (*it)[1] / c + dy);
+    return b;
+}
+
+std::vector<std::array<double, 2>> wallOf(const T::GeneralSurfaceData& d)
+{
+    std::vector<std::array<double, 2>> out;
+    for (std::size_t k = 0; k < d.x.size() && k < d.y.size(); ++k) out.push_back({d.x[k], d.y[k]});
+    return out;
+}
+
+Series kuttaSeries(const std::array<double, 2>& ss, const std::array<double, 2>& ps, double c, double dy, const T::GeneralTrailingEdge& t)
+{
+    Series m = line(QString("Kutta nodes (%1): SS x/c %2, PS x/c %3")
+                        .arg(T::kutta_point_kind_name(t.kind))
+                        .arg(t.x_c_suction, 0, 'f', 5)
+                        .arg(t.x_c_pressure, 0, 'f', 5),
+                    {QPointF(ss[0] / c, ss[1] / c + dy), QPointF(ps[0] / c, ps[1] / c + dy)}, QColor(0, 150, 0), 1.4, Qt::NoPen);
+    m.markers = true;
+    m.marker_size = 5;
+    m.marker_shape = 's';
+    return m;
+}
+
+}  // namespace
+
+void drawGeneralMesh(PlotWidget* w, const T::MeshFileCase& f)
+{
+    const double c = f.chord > 0.0 ? f.chord : 1.0;
+    QVector<QPointF> lines, edges;
+    for (const T::MeshBlock& B : f.mesh.blocks) {
+        auto at = [&](int i, int j) {
+            const std::size_t k = B.at(i, j);
+            return QPointF(B.m[k] / c, B.r[k] * B.y[k] / c);
+        };
+        for (int i = 0; i < B.ni; ++i) {
+            auto& dst = i == 0 || i == B.ni - 1 ? edges : lines;
+            for (int j = 0; j < B.nj; ++j) dst << at(i, j);
+            dst << QPointF(kNaN, kNaN);
+        }
+        for (int j = 0; j < B.nj; ++j) {
+            auto& dst = j == 0 || j == B.nj - 1 ? edges : lines;
+            for (int i = 0; i < B.ni; ++i) dst << at(i, j);
+            dst << QPointF(kNaN, kNaN);
+        }
+    }
+    QVector<Series> series = {line("grid lines", lines, QColor(40, 40, 40), 0.6, Qt::SolidLine, false),
+                              line("block edges", edges, QColor(70, 110, 170), 1.2)};
+    QVector<Fill> fills;
+    const double pitch = f.pitch / c;
+    for (int k = 0; k <= 1; ++k) {
+        const QPolygonF b = fileBlade(f.suction_wall, f.pressure_wall, c, k * pitch);
+        fills.push_back({b, QColor(215, 215, 215)});
+        QVector<QPointF> o(b.begin(), b.end());
+        if (!o.isEmpty()) o << b.front();
+        series << line("blade", o, QColor(50, 50, 50), 1.0, Qt::SolidLine, k == 0);
+    }
+    if (f.kutta) series << kuttaSeries(f.kutta_suction, f.kutta_pressure, c, 0.0, *f.kutta);
+    w->setTitle(QString("turbolenza.mesh file: %1 blocks, %2 block nodes, %3 unknowns").arg(f.mesh.blocks.size()).arg(f.nodes).arg(f.unknowns));
+    w->setLabels("m / c (axial)", "y / c (tangential)");
+    w->proportional = true;
+    w->setFills(fills);
+    w->setMarkers({});
+    w->setSeries(series);
+    w->commit(true);
+}
+
+void drawMeshFileContours(PlotWidget* w, const T::MeshFileRunData& d, ContourField f, int bands, bool isolines,
+                          const QString& title, bool grid)
+{
+    const double c = d.chord > 0.0 ? d.chord : 1.0;
+    double lo = 1e300, hi = -1e300;
+    for (const T::GeneralBlockField& b : d.blocks)
+        for (double q : f == ContourField::Mach ? b.mach : b.pressure)
+            if (std::isfinite(q)) {
+                lo = std::min(lo, q);
+                hi = std::max(hi, q);
+            }
+    if (!(hi > lo)) hi = lo + 1e-9 * std::max(1.0, std::abs(lo));
+    const double pitch = d.pitch / c;
+    QVector<Fill> fills;
+    QVector<QPointF> iso, gridpts;
+    for (const T::GeneralBlockField& b : d.blocks) {
+        T::Field X(b.ni, b.nj), Y(b.ni, b.nj), V(b.ni, b.nj);
+        for (int j = 0; j < b.nj; ++j)
+            for (int i = 0; i < b.ni; ++i) {
+                const std::size_t k = sz(i + b.ni * j);
+                X(i, j) = b.x[k] / c;
+                Y(i, j) = b.y[k] / c;
+                V(i, j) = f == ContourField::Mach ? b.mach[k] : b.pressure[k];
+            }
+        for (int k = -1; k <= 1; ++k) {
+            auto geo = contourGeometry(X, Y, V, lo, hi, bands, k * pitch);
+            fills += geo.fills;
+            for (int q = 0; q + 1 < geo.segments.size(); q += 2) iso << geo.segments[q] << geo.segments[q + 1] << QPointF(kNaN, kNaN);
+            if (grid) {
+                for (int i = 0; i < b.ni; ++i) {
+                    for (int j = 0; j < b.nj; ++j) gridpts << QPointF(X(i, j), Y(i, j) + k * pitch);
+                    gridpts << QPointF(kNaN, kNaN);
+                }
+                for (int j = 0; j < b.nj; ++j) {
+                    for (int i = 0; i < b.ni; ++i) gridpts << QPointF(X(i, j), Y(i, j) + k * pitch);
+                    gridpts << QPointF(kNaN, kNaN);
+                }
+            }
+        }
+    }
+    QVector<Series> series;
+    if (isolines) series << line("iso-lines", iso, QColor(0, 0, 0, 130), 0.6, Qt::SolidLine, false);
+    if (grid) series << line(kGridLegend, gridpts, QColor(0, 0, 0, 80), 0.5, Qt::SolidLine, false);
+    const auto ss = wallOf(d.suction), ps = wallOf(d.pressure_side);
+    for (int k = -1; k <= 2; ++k) {
+        const QPolygonF b = fileBlade(ss, ps, c, k * pitch);
+        fills.push_back({b, QColor(217, 217, 217)});
+        QVector<QPointF> o(b.begin(), b.end());
+        if (!o.isEmpty()) o << b.front();
+        series << line("blade", o, QColor(51, 51, 51), 1.0, Qt::SolidLine, false);
+    }
+    bool legend = false;
+    if (d.kutta) {
+        series << kuttaSeries(d.kutta_suction, d.kutta_pressure, c, 0.0, *d.kutta);
+        legend = true;
+    }
+    const QString label = f == ContourField::Mach ? "relative Mach number" : "static pressure [Pa]";
+    w->setTitle(title);
+    w->setLabels("m / c (axial)", "y / c (tangential)");
+    w->proportional = true;
+    w->showLegend = legend;
+    w->setInfo({});
+    w->setFills(fills);
+    w->setMarkers({});
+    w->setSeries(series);
+    w->setColorBar(true, lo, hi, label, [bands](double t) {
+        return bandColor(std::clamp(static_cast<int>(std::floor(t * bands)), 0, bands - 1), bands);
+    });
+    w->commit(true);
+}
+
+void drawMeshFileLoading(PlotWidget* w, const T::MeshFileRunData& d, LoadingQuantity q, const QString& title,
+                         const LoadingOverlays& o)
+{
+    auto values = [&](const T::GeneralSurfaceData& s) -> const std::vector<double>& {
+        return q == LoadingQuantity::Mach ? s.mach : q == LoadingQuantity::Pressure ? s.pressure : s.dunavant_S;
+    };
+    auto pts = [&](const T::GeneralSurfaceData& s) {
+        QVector<QPointF> out;
+        const auto& v = values(s);
+        for (std::size_t k = 0; k < s.x_c.size() && k < v.size(); ++k) out << QPointF(s.x_c[k], v[k]);
+        return out;
+    };
+    QVector<Series> series = {line("suction side", pts(d.suction), kSuction, 1.8),
+                              line("pressure side", pts(d.pressure_side), kPressure, 1.8)};
+    for (auto& x : series) x.markers = true, x.marker_size = 2;
+    if (o.dunavant1955 && q != LoadingQuantity::Pressure) {
+        auto measured = [&](const char* name, const auto& data, const QColor& c, char shape) {
+            QVector<QPointF> out;
+            for (const auto& p : data) out << QPointF(p.x_c, q == LoadingQuantity::Mach ? p.mach : p.S);
+            Series m = line(name, out, c, 1.4, Qt::NoPen);
+            m.markers = true;
+            m.marker_size = 4;
+            m.marker_shape = shape;
+            return m;
+        };
+        series << measured("suction side, Dunavant (1955) measured", kDunavant1955Suction, Qt::black, 'o')
+               << measured("pressure side, Dunavant (1955) measured", kDunavant1955Pressure, Qt::black, '^');
+    }
+    QVector<PointMarker> marks;
+    if (q == LoadingQuantity::Mach) {
+        auto curve = [](const auto& data) {
+            QVector<QPointF> out;
+            for (const auto& p : data) out << p;
+            return out;
+        };
+        if (o.aungier_fig5_6) {
+            const QString n = "Aungier (2003) Fig. 5-6, potential flow (M_in 0.65)";
+            series << line(n, curve(kFig56Suction), Qt::black, 1.2) << line(n, curve(kFig56Pressure), Qt::black, 1.2);
+            marks << PointMarker{kFig56Separation, Qt::black, '^', "Fig. 5-6 separation", 6.0, 2.0};
+        }
+        if (o.aungier_fig5_7) {
+            const QString n = "Aungier (2003) Fig. 5-7, potential flow (M_in 0.757)";
+            series << line(n, curve(kFig57Suction), Qt::black, 1.2, Qt::DashDotLine)
+                   << line(n, curve(kFig57Pressure), Qt::black, 1.2, Qt::DashDotLine);
+        }
+    }
+    if (d.kutta && !d.suction.x_c.empty() && !d.pressure_side.x_c.empty()) {  // the two Kutta nodes on their surfaces
+        auto at = [&](const T::GeneralSurfaceData& s, int from_tag) {
+            const auto& v = values(s);
+            const std::size_t k = s.x_c.size() - 1 - static_cast<std::size_t>(from_tag);
+            return k < v.size() ? QPointF(s.x_c[k], v[k]) : QPointF(kNaN, kNaN);
+        };
+        Series m = line(QString("Kutta nodes (%1)").arg(T::kutta_point_kind_name(d.kutta->kind)),
+                        {at(d.suction, d.kutta->suction_from_tag), at(d.pressure_side, d.kutta->pressure_from_tag)}, Qt::black,
+                        1.4, Qt::NoPen);
+        m.markers = true;
+        m.marker_size = 5;
+        m.marker_shape = 's';
+        series << m;
+    }
+    w->setTitle(title);
+    w->setLabels("x / c", q == LoadingQuantity::Mach ? "relative Mach number" : q == LoadingQuantity::Pressure ? "p [Pa]" : "S");
+    w->proportional = false;
+    w->showLegend = true;
+    w->setFills({});
+    w->setMarkers(marks);
+    w->setSeries(series);
+    w->setBadge(values(d.suction).empty() ? Badge{"this quantity needs the inlet state (inlet_mach)", 1} : Badge{});
+    w->commit(true);
+}
+
 }  // namespace Designer::Tl

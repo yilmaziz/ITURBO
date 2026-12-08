@@ -119,4 +119,16 @@ struct ContourGeometry
                                               int bands, double dy);
 [[nodiscard]] QColor bandColor(int b, int bands);
 
+/// Not in v1: a GridFamily::MeshFile case (a turbolenza.mesh file).  The mesh: every block's i and j lines, the block
+/// edges, the blade (its two wall chains) and the Kutta nodes, in (m, r theta) / chord.
+void drawGeneralMesh(PlotWidget* w, const T::MeshFileCase& f);
+/// Its solution as contour bands, block by block (contourGeometry on each block), the periodic copies, the blade, the
+/// Kutta nodes; grid: every block's lines over the contours.
+void drawMeshFileContours(PlotWidget* w, const T::MeshFileRunData& d, ContourField f, int bands, bool isolines,
+                          const QString& title, bool grid);
+/// Its blade loading along both wall chains (LE tag to TE tag), the Kutta nodes marked; of LoadingOverlays the
+/// Dunavant (1955) points and Aungier's Figs. 5-6 / 5-7 apply (the boundary-layer ones do not).
+void drawMeshFileLoading(PlotWidget* w, const T::MeshFileRunData& d, LoadingQuantity q, const QString& title,
+                         const LoadingOverlays& o);
+
 }  // namespace Designer::Tl

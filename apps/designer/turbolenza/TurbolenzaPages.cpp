@@ -14,6 +14,7 @@
 #include <QComboBox>
 #include <QDoubleSpinBox>
 #include <QDoubleValidator>
+#include <QFileDialog>
 #include <QFont>
 #include <QFormLayout>
 #include <QGroupBox>
@@ -743,10 +744,13 @@ QWidget* TurbolenzaWindow::meshPage()
     family_->addItem("Aungier (m, η) grid: standard levels");
     family_->addItem("Aungier (m, η) grid: explicit n_passage x n_eta");
     family_->addItem("ENIGMAgrid H-grid (general solver)");
+    family_->addItem("turbolenza.mesh file (general solver)");
     family_->setToolTip("Aungier: the sheared (m, η) grid and the Aungier solver (unchanged). ENIGMAgrid H-grid: the "
                         "H-grid ported from ENIGMAgrid (planar cascade), clustered, with the Kutta column at the fixed "
                         "x_K on every level; run_case then uses the general solver, and the downstream periodic lines "
-                        "follow β_out during the Kutta loop. Inviscid, wall-speed Kutta, planar and stationary only.");
+                        "follow β_out during the Kutta loop. turbolenza.mesh file: a multi-block mesh read from a file (for example "
+                        "ENIGMAgrid's OH / star grid), solved by the general solver on the mesh as read, the Kutta "
+                        "point chosen below. Inviscid, wall-speed Kutta, planar and stationary only.");
     ff->addRow("family", family_);
     v->addWidget(fam);
     auto* g = new QGroupBox("Aungier grid", left);
@@ -869,6 +873,60 @@ QWidget* TurbolenzaWindow::meshPage()
     hf->addRow("refinement level k", hg_level_);
     hf->addRow("refinement ratio r", hg_ratio_);
     v->addWidget(hgrid_box_);
+    // not in v1: a multi-block mesh read from a turbolenza.mesh file (Case.hpp GridFamily::MeshFile)
+    file_box_ = new QGroupBox("turbolenza.mesh file", left);
+    auto* mf = new QFormLayout(file_box_);
+    mesh_path_ = new QLineEdit(file_box_);
+    mesh_path_->setPlaceholderText("*.turbolenza.mesh.json");
+    mesh_path_->setToolTip("The mesh file: its blocks, segments (blade, periodic, inlet, outlet, interface) and the LE "
+                           "and TE tags. The boundary conditions come from the segment kinds: the periodic lines need "
+                           "not carry a blade wall (an OH grid's side lines do not).");
+    auto* browse = new QPushButton("Browse...", file_box_);
+    auto* path_row = new QWidget(file_box_);
+    auto* ph = new QHBoxLayout(path_row);
+    ph->setContentsMargins(0, 0, 0, 0);
+    ph->addWidget(mesh_path_, 1);
+    ph->addWidget(browse);
+    kutta_kind_ = new QComboBox(file_box_);
+    kutta_kind_->addItem("the file's trailing-edge tags");
+    kutta_kind_->addItem("N wall nodes upstream of the TE tag");
+    kutta_kind_->addItem("the wall node nearest to x/c");
+    kutta_kind_->setToolTip("Where the Kutta condition compares the suction and the pressure wall speeds (Aungier 2003 "
+                            "Eq. 5-34). Tags: the two TE nodes the file names (refused on a round TE, where both tags "
+                            "are one node). N wall nodes: N steps along each wall from its TE tag towards the LE. x/c: "
+                            "on each surface the wall node nearest to x/c, the chord from the middle of the LE tags to "
+                            "the middle of the TE tags.");
+    kutta_nodes_ = new QSpinBox(file_box_);
+    kutta_nodes_->setRange(1, 1000);
+    kutta_nodes_->setValue(1);
+    kutta_nodes_->setKeyboardTracking(false);
+    kutta_xc_ = dspin(file_box_, 0.5, 1.0, 4, 0.005);
+    kutta_xc_->setValue(0.99);
+    mf->addRow("mesh file", path_row);
+    mf->addRow("Kutta point", kutta_kind_);
+    mf->addRow("N (wall nodes upstream)", kutta_nodes_);
+    mf->addRow("x/c", kutta_xc_);
+    v->addWidget(file_box_);
+    auto kuttaKindChanged = [this] {
+        kutta_nodes_->setEnabled(kutta_kind_->currentIndex() == 1);
+        kutta_xc_->setEnabled(kutta_kind_->currentIndex() == 2);
+    };
+    connect(browse, &QPushButton::clicked, this, [this] {
+        const QString f = QFileDialog::getOpenFileName(this, "Open a turbolenza.mesh file", mesh_path_->text(),
+                                                       "turbolenza.mesh (*.turbolenza.mesh.json *.json);;all files (*)");
+        if (!f.isEmpty()) {
+            mesh_path_->setText(f);
+            schedulePreview();
+        }
+    });
+    connect(mesh_path_, &QLineEdit::editingFinished, this, [this] { schedulePreview(); });
+    connect(kutta_kind_, &QComboBox::currentIndexChanged, this, [this, kuttaKindChanged] {
+        kuttaKindChanged();
+        schedulePreview();
+    });
+    connect(kutta_nodes_, &QSpinBox::valueChanged, this, [this] { schedulePreview(); });
+    connect(kutta_xc_, &QDoubleSpinBox::valueChanged, this, [this] { schedulePreview(); });
+    kuttaKindChanged();
     auto* gen = new QPushButton("Regenerate mesh", left);
     gen->setToolTip("Builds the mesh of the current settings (the H-grid's preview also follows every change of its "
                     "controls by itself)");
@@ -888,7 +946,7 @@ QWidget* TurbolenzaWindow::meshPage()
         const bool ex = level_->currentIndex() == static_cast<int>(T::kGridLevels.size());
         n_passage_->setEnabled(ex);
         n_eta_->setEnabled(ex);
-        if (family_->currentIndex() != 2) {  // the family follows the level box (standard / explicit)
+        if (family_->currentIndex() < 2) {  // the family follows the level box (standard / explicit)
             const QSignalBlocker block(family_);
             family_->setCurrentIndex(ex ? 1 : 0);
         }
@@ -897,15 +955,16 @@ QWidget* TurbolenzaWindow::meshPage()
     auto familyChanged = [this] {
         const int k = family_->currentIndex();
         const bool hgrid = k == 2;
-        aungier_box_->setEnabled(!hgrid);
+        aungier_box_->setEnabled(k < 2);
         hgrid_box_->setEnabled(hgrid);
-        if (!hgrid) {
+        file_box_->setEnabled(k == 3);
+        if (k < 2) {
             const int explicit_index = static_cast<int>(T::kGridLevels.size());
             if (k == 1 && level_->currentIndex() != explicit_index) level_->setCurrentIndex(explicit_index);
             if (k == 0 && level_->currentIndex() == explicit_index) level_->setCurrentText("medium");
         }
         mesh_case_.reset();
-        if (hgrid) schedulePreview();
+        if (k >= 2) schedulePreview();
     };
     auto layoutChanged = [this] {
         const bool inside = hg_layout_->currentIndex() == 0;
@@ -959,7 +1018,7 @@ QWidget* TurbolenzaWindow::meshPage()
 
 void TurbolenzaWindow::schedulePreview()
 {
-    if (hg_programmatic_ || syncing_ || !family_ || family_->currentIndex() != 2) return;
+    if (hg_programmatic_ || syncing_ || !family_ || family_->currentIndex() < 2) return;  // the H-grid, the mesh file
     ++preview_generation_;  // a build of an older generation is no longer current
     if (preview_timer_) preview_timer_->start();  // (re)start the debounce
 }
@@ -996,7 +1055,8 @@ void TurbolenzaWindow::startMeshBuild()
 {
     preview_pending_ = false;
     const bool hgrid = family_->currentIndex() == 2;
-    if (!hgrid) mesh_case_.reset();  // the H-grid keeps its last valid preview until a new one is built
+    const bool file = family_->currentIndex() == 3;
+    if (!hgrid && !file) mesh_case_.reset();  // the H-grid and the file keep their last valid preview
     QString input_error;
     const auto input = caseInput(input_error);
     if (!input) {
@@ -1007,11 +1067,12 @@ void TurbolenzaWindow::startMeshBuild()
     // build_case (cascade + grid; a standard level searches its candidates, ~0.35 s each) runs off
     // the GUI thread; never a solve
     gen_button_->setEnabled(false);
-    if (!hgrid) mesh_info_->setText("generating the mesh...");
-    mesh_watch_->setFuture(QtConcurrent::run([st = settings(), in = *input, gen = preview_generation_, hgrid] {
+    if (!hgrid && !file) mesh_info_->setText("generating the mesh...");
+    mesh_watch_->setFuture(QtConcurrent::run([st = settings(), in = *input, gen = preview_generation_, hgrid, file] {
         MeshJob j;
         j.generation = gen;
         j.hgrid = hgrid;
+        j.file = file;
         j.hsettings = st.hgrid;
         if (hgrid && !in.stream) {  // the station readouts from the section's C2 curves, even if the mesh is refused
             try {
@@ -1053,13 +1114,13 @@ bool TurbolenzaWindow::generateMesh(bool wait)
     if (preview_timer_) preview_timer_->stop();
     ++preview_generation_;
     mesh_error_->clear();
-    if (family_->currentIndex() != 2) mesh_info_->clear();
+    if (family_->currentIndex() < 2) mesh_info_->clear();
     startMeshBuild();
     if (!mesh_watch_->isRunning()) return false;
     if (!wait) return true;
     while (previewBusy() || !gen_button_->isEnabled()) QApplication::processEvents(QEventLoop::AllEvents, 50);
     // the H-grid keeps its last valid preview when refused: then this build did not succeed
-    return mesh_case_.has_value() && (family_->currentIndex() != 2 || mesh_error_->text().isEmpty());
+    return mesh_case_.has_value() && (family_->currentIndex() < 2 || mesh_error_->text().isEmpty());
 }
 
 void TurbolenzaWindow::showStationReadouts(const MeshJob& j)
@@ -1088,7 +1149,7 @@ void TurbolenzaWindow::meshFinished()
 {
     MeshJob j = mesh_watch_->result();
     gen_button_->setEnabled(true);
-    if (j.hgrid && (j.generation != preview_generation_ || preview_pending_)) {
+    if ((j.hgrid || j.file) && (j.generation != preview_generation_ || preview_pending_)) {
         // a change arrived during the build: this result is no longer current; build the latest settings
         if (!(preview_timer_ && preview_timer_->isActive())) startMeshBuild();
         return;
@@ -1100,6 +1161,13 @@ void TurbolenzaWindow::meshFinished()
         grid_plot_->setBadge({"refused: the last valid mesh is shown (" + j.err.left(160) + ")", 2});
         grid_plot_->update();
         status_->setText("H-grid refused");
+        return;
+    }
+    if (!j.c && j.file && mesh_case_ && mesh_case_->mesh_file) {
+        mesh_error_->setText("Refused, the preview shows the last valid mesh: " + j.err);
+        grid_plot_->setBadge({"refused: the last valid mesh is shown (" + j.err.left(160) + ")", 2});
+        grid_plot_->update();
+        status_->setText("mesh file refused");
         return;
     }
     mesh_error_->clear();
@@ -1115,6 +1183,29 @@ void TurbolenzaWindow::meshFinished()
     mesh_case_ = std::move(j.c);
     const auto& c = *mesh_case_;
     const auto& gr = c.grid;
+    if (c.mesh_file) {  // not in v1: the mesh read from a turbolenza.mesh file, its Kutta nodes
+        const auto& m = *c.mesh_file;
+        Tl::drawGeneralMesh(grid_plot_, m);
+        grid_plot_->setBadge({});
+        QString t = QString("<b>turbolenza.mesh file: %1 blocks, %2 nodes, %3 unknowns</b>; chord %4 m, pitch %5 m, "
+                            "stagger %6°, TE wall angle %7° (the start of β_out)")
+                        .arg(m.mesh.blocks.size())
+                        .arg(m.nodes)
+                        .arg(m.unknowns)
+                        .arg(m.chord, 0, 'g', 6)
+                        .arg(m.pitch, 0, 'g', 6)
+                        .arg(m.stagger_deg, 0, 'f', 3)
+                        .arg(m.te_angle_deg, 0, 'f', 3);
+        if (m.kutta)
+            t += QString("<br>The Kutta condition compares the wall speeds at the <b>suction node x/c %1</b> and the "
+                         "<b>pressure node x/c %2</b> (marked).")
+                     .arg(m.kutta->x_c_suction, 0, 'f', 5)
+                     .arg(m.kutta->x_c_pressure, 0, 'f', 5);
+        t += "<pre>" + QString::fromStdString(T::format_grid_summary(c)).toHtmlEscaped() + "</pre>";
+        mesh_info_->setText(t);
+        status_->setText(QString("mesh file: %1 nodes").arg(m.nodes));
+        return;
+    }
     if (c.hgrid) {  // not in v1: the ENIGMAgrid H-grid (its display grid) and its summary
         const auto& h = *c.hgrid;
         Tl::drawGrid(grid_plot_, gr, h.i_kutta);
@@ -1457,7 +1548,17 @@ T::CaseSettings TurbolenzaWindow::settings() const
     }
     s.edge_nodes = edge_nodes_->currentIndex() == 1 ? T::EdgeNodes::Touching : T::EdgeNodes::Inside;
     // not in v1: the grid family and the H-grid's knobs
-    s.grid_family = family_->currentIndex() == 2 ? T::GridFamily::EnigmaHGrid : T::GridFamily::Aungier;
+    s.grid_family = family_->currentIndex() == 3   ? T::GridFamily::MeshFile
+                    : family_->currentIndex() == 2 ? T::GridFamily::EnigmaHGrid
+                                                   : T::GridFamily::Aungier;
+    if (s.grid_family == T::GridFamily::MeshFile) {  // the Kutta point applies to the mesh file only
+        s.mesh_file = mesh_path_->text().trimmed().toStdString();
+        s.kutta_point.kind = kutta_kind_->currentIndex() == 2   ? T::KuttaPointKind::ChordFraction
+                             : kutta_kind_->currentIndex() == 1 ? T::KuttaPointKind::WallNodesUpstream
+                                                                : T::KuttaPointKind::Tags;
+        s.kutta_point.wall_nodes = kutta_nodes_->value();
+        s.kutta_point.x_c = kutta_xc_->value();
+    }
     s.hgrid.layout = hg_layout_->currentIndex() == 1 ? T::HGridLayout::Touching : T::HGridLayout::Inside;
     s.hgrid.upstream_nodes = hg_up_->value();
     s.hgrid.blade_nodes = hg_blade_->value();
@@ -1555,9 +1656,22 @@ void TurbolenzaWindow::applySettings(const T::CaseSettings& s, const std::vector
     }
     // the grid family first (its slot sets the level box), then the level box (its slot keeps the family)
     if (want("grid_family") && want("grid_level"))
-        family_->setCurrentIndex(s.grid_family == T::GridFamily::EnigmaHGrid ? 2 : s.grid_level ? 0 : 1);
+        family_->setCurrentIndex(s.grid_family == T::GridFamily::MeshFile      ? 3
+                                 : s.grid_family == T::GridFamily::EnigmaHGrid ? 2
+                                 : s.grid_level                                ? 0
+                                                                               : 1);
     else if (want("grid_family") && s.grid_family == T::GridFamily::EnigmaHGrid)
         family_->setCurrentIndex(2);
+    else if (want("grid_family") && s.grid_family == T::GridFamily::MeshFile)
+        family_->setCurrentIndex(3);
+    if (s.grid_family == T::GridFamily::MeshFile) {
+        mesh_path_->setText(QString::fromStdString(s.mesh_file));
+        kutta_kind_->setCurrentIndex(s.kutta_point.kind == T::KuttaPointKind::ChordFraction       ? 2
+                                     : s.kutta_point.kind == T::KuttaPointKind::WallNodesUpstream ? 1
+                                                                                                  : 0);
+        kutta_nodes_->setValue(s.kutta_point.wall_nodes);
+        kutta_xc_->setValue(s.kutta_point.x_c);
+    }
     if (want("grid_level")) {
         if (s.grid_level) level_->setCurrentText(QString::fromStdString(*s.grid_level));
         else level_->setCurrentIndex(static_cast<int>(T::kGridLevels.size()));

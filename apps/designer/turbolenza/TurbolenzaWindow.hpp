@@ -136,6 +136,7 @@ private:
         QString err;
         quint64 generation = 0;  ///< the preview generation the build was started for
         bool hgrid = false;      ///< built for the H-grid family
+        bool file = false;       ///< built for the mesh-file family
         // the H-grid's station readouts, from the section's C2 curves (even when the mesh is refused)
         std::optional<BladeGen::Turbolenza::HGridStationLimits> limits;
         QString limits_err;
@@ -291,6 +292,12 @@ private:
     QComboBox* family_ = nullptr;  ///< Aungier standard levels / Aungier explicit / ENIGMAgrid H-grid (general solver)
     QGroupBox* aungier_box_ = nullptr;
     QGroupBox* hgrid_box_ = nullptr;
+    // the mesh-file family (not in v1): the path and the Kutta point
+    QGroupBox* file_box_ = nullptr;
+    QLineEdit* mesh_path_ = nullptr;
+    QComboBox* kutta_kind_ = nullptr;  ///< tags / N wall nodes upstream / nearest to x/c
+    QSpinBox* kutta_nodes_ = nullptr;
+    QDoubleSpinBox* kutta_xc_ = nullptr;
     QSpinBox *hg_up_ = nullptr, *hg_blade_ = nullptr, *hg_down_ = nullptr, *hg_across_ = nullptr, *hg_aft_ = nullptr;
     QSpinBox* hg_level_ = nullptr;
     QDoubleSpinBox *hg_le_ = nullptr, *hg_te_ = nullptr, *hg_wall_ = nullptr, *hg_kx_ = nullptr, *hg_kcell_ = nullptr;

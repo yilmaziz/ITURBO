@@ -5,6 +5,7 @@
 
 #include "turbolenza/Detail.hpp"
 #include "turbolenza/GeneralSolver.hpp"
+#include "turbolenza/MeshFormat.hpp"
 #include "turbolenza/Postprocess.hpp"
 #include "turbolenza/Solver.hpp"
 #include "turbolenza/Viscous.hpp"
@@ -48,7 +49,10 @@ const char* bl_coupling_name(BlCoupling c) noexcept { return c == BlCoupling::On
 const char* wake_model_name(WakeModel w) noexcept { return w == WakeModel::Constant ? "constant" : "marched"; }
 const char* stream_surface_name(StreamSurfaceKind k) noexcept { return k == StreamSurfaceKind::Planar ? "planar" : "layer"; }
 const char* row_motion_name(RowMotion r) noexcept { return r == RowMotion::Stationary ? "stationary" : "rotating"; }
-const char* grid_family_name(GridFamily f) noexcept { return f == GridFamily::Aungier ? "aungier" : "enigma_hgrid"; }
+const char* grid_family_name(GridFamily f) noexcept
+{
+    return f == GridFamily::Aungier ? "aungier" : f == GridFamily::EnigmaHGrid ? "enigma_hgrid" : "mesh_file";
+}
 
 double chord_reynolds_number(double mach, double P0, double T0, double chord, double gamma, double R, const SutherlandLaw& law)
 {
@@ -443,6 +447,175 @@ RotorSummary rotor_summary(const SolutionData& d, const VelocityTriangle& in, co
 
 namespace {
 
+// v1 build_case's mass flow: from the inlet state, the override, or both checked against each other.
+void apply_mass_flow(Case& c, const std::optional<InletState>& inlet)
+{
+    const auto& override_ = c.settings.mass_flow_per_depth_override;
+    if (!override_) {
+        if (!inlet) throw CaseError("no mass flow: give inlet_mach (normal use) or mass_flow_per_depth_override");
+        c.mass_flow_per_depth = inlet->mass_flow_per_depth;
+        c.mass_flow_source = kMassFlowFromInlet;
+    } else if (!inlet) {
+        c.mass_flow_per_depth = *override_;
+        c.mass_flow_source = kMassFlowOverride;
+    } else {
+        if (!(std::abs(*override_ - inlet->mass_flow_per_depth) <= kMassFlowConsistency * std::abs(inlet->mass_flow_per_depth)))
+            throw CaseError(std::format("mass_flow_per_depth_override {} contradicts the inlet Mach number {} (mdot' {}); "
+                                        "set inlet_mach None for a pure override (solver.MASS_FLOW_CONSISTENCY = {:g})",
+                                        py_repr(*override_), opt_repr(c.settings.inlet_mach),
+                                        py_repr(inlet->mass_flow_per_depth), kMassFlowConsistency));
+        c.mass_flow_per_depth = *override_;
+        c.mass_flow_source = kMassFlowChecked;
+    }
+}
+
+// --- GridFamily::MeshFile (not in v1; Case.hpp) -----------------------------------------------------------
+
+// (m, r theta) [m] of node g of blade `blade`, theta taken back to the reference blade
+std::array<double, 2> sheet_point(const GeneralOperator& op, int g, int blade)
+{
+    return {op.m(g), op.r(g) * (op.y(g) - static_cast<double>(blade) * op.mesh().pitch)};
+}
+
+// the chord of a mesh file: the midpoints of the two leading and of the two trailing tags (LE point, TE - LE)
+std::array<double, 4> file_chord(const GeneralOperator& op)
+{
+    const EdgeTag* t[2][2] = {{nullptr, nullptr}, {nullptr, nullptr}};  // [edge][surface]
+    for (const EdgeTag& e : op.mesh().tags)
+        if (e.blade == 0 || !t[static_cast<int>(e.edge)][static_cast<int>(e.surface)])
+            t[static_cast<int>(e.edge)][static_cast<int>(e.surface)] = &e;
+    for (auto& edge : t)
+        for (const EdgeTag* e : edge)
+            if (!e) throw CaseError("the mesh file needs a leading- and a trailing-edge tag on both surfaces");
+    auto mid = [&](int edge) {
+        const auto a = sheet_point(op, op.node(t[edge][0]->block, t[edge][0]->i, t[edge][0]->j), t[edge][0]->blade);
+        const auto b = sheet_point(op, op.node(t[edge][1]->block, t[edge][1]->i, t[edge][1]->j), t[edge][1]->blade);
+        return std::array<double, 2>{0.5 * (a[0] + b[0]), 0.5 * (a[1] + b[1])};
+    };
+    const auto le = mid(0), te = mid(1);
+    return {le[0], le[1], te[0] - le[0], te[1] - le[1]};
+}
+
+double chordwise(const std::array<double, 4>& k, const std::array<double, 2>& p)
+{
+    return ((p[0] - k[0]) * k[2] + (p[1] - k[1]) * k[3]) / (k[2] * k[2] + k[3] * k[3]);
+}
+
+Case build_mesh_file_case(const CaseSettings& s, const BladeSection& section)
+{
+    if (s.stream_surface != StreamSurfaceKind::Planar)
+        throw CaseError("a mesh-file case carries its own stream sheet (r and b of every node in the file): stream surface "
+                        "'planar' (the BladeGen layer's stream surface is not used)");
+    if (s.row == RowMotion::Rotating || s.omega != 0.0)
+        throw CaseError("the mesh-file family is implemented for a stationary row only");
+    if (s.viscous)
+        throw CaseError("the mesh-file family runs the general solver, which has no boundary-layer coupling: the viscous "
+                        "run is available on the Aungier grids only");
+    if (s.te_condition != TeCondition::Kutta)
+        throw CaseError("the mesh-file family runs the general solver, which has the Kutta TE condition only");
+    if (s.solver_mode == SolverMode::CoupledKutta && s.kutta_form != KuttaForm::WallSpeeds)
+        throw CaseError("the mesh-file family runs the general solver, which has the wall-speed Kutta form only (Aungier "
+                        "2003 Eq. 5-34)");
+    if (s.mesh_file.empty()) throw CaseError("grid family 'mesh_file' needs the path of a turbolenza.mesh file");
+    Case c;
+    c.settings = s;
+    c.section = section;  // not used: the geometry is the file's
+    PerfectGas gas;
+    try {
+        gas = PerfectGas(s.gamma, s.gas_constant);
+    } catch (const ThermodynamicStateError& error) {
+        throw CaseError(std::string("the gas cannot be formed: ") + error.what());
+    }
+    MeshFileCase f;
+    f.path = s.mesh_file;
+    try {
+        f.mesh = read_mesh_file(s.mesh_file);
+    } catch (const std::exception& error) {
+        throw CaseError(std::string("the mesh file cannot be used: ") + error.what());
+    }
+    std::shared_ptr<const GeneralOperator> op;
+    try {
+        op = std::make_shared<const GeneralOperator>(f.mesh);
+    } catch (const std::invalid_argument& error) {
+        throw CaseError(std::string("the general operator refuses the mesh file: ") + error.what());
+    }
+    f.nodes = op->n_nodes();
+    f.unknowns = op->n_unknowns();
+    const std::array<double, 4> k = file_chord(*op);
+    f.chord = std::hypot(k[2], k[3]);
+    if (!(f.chord > 0.0)) throw CaseError("the mesh file's leading- and trailing-edge tags coincide: no chord");
+    f.stagger_deg = degrees(std::atan2(k[3], k[2]));
+    const std::vector<int> inlet_nodes = op->segment_nodes(SegmentKind::Inlet);
+    if (inlet_nodes.empty()) throw CaseError("the mesh file has no inlet segment");
+    const int g0 = inlet_nodes.front();
+    for (int g : inlet_nodes)
+        if (std::abs(op->r(g) - op->r(g0)) > 1e-12 * op->r(g0) || std::abs(op->b(g) - op->b(g0)) > 1e-12 * op->b(g0))
+            throw CaseError("the mesh file's inlet must lie at one radius and thickness to close the inlet state");
+    f.pitch = op->r(g0) * f.mesh.pitch;
+    f.inlet_b = op->b(g0);
+    // the walls' direction near the TE (each surface: from its node nearest x/c 0.95 to its node nearest 0.99), the
+    // mean of the two surfaces: the blade TE angle where the settings ask for it
+    {
+        double sum = 0.0;
+        for (const Surface side : {Surface::Suction, Surface::Pressure}) {
+            int blade = 0;
+            for (const EdgeTag& e : f.mesh.tags)
+                if (e.surface == side && e.edge == EdgeKind::Trailing) blade = e.blade;
+            std::vector<int> chain;
+            try {
+                chain = general_wall_chain(*op, blade, side);
+            } catch (const std::invalid_argument& error) {
+                throw CaseError(std::string("the mesh file's blade walls: ") + error.what());
+            }
+            auto nearest = [&](double target) {
+                int best = chain.front();
+                for (int g : chain)
+                    if (std::abs(chordwise(k, sheet_point(*op, g, blade)) - target) <
+                        std::abs(chordwise(k, sheet_point(*op, best, blade)) - target))
+                        best = g;
+                return sheet_point(*op, best, blade);
+            };
+            for (int g : chain) (side == Surface::Suction ? f.suction_wall : f.pressure_wall).push_back(sheet_point(*op, g, blade));
+            const auto a = nearest(0.95), b = nearest(0.99);
+            if (a == b) throw CaseError("the mesh file's walls have no two nodes between x/c 0.95 and 0.99: no TE angle");
+            sum += std::atan2(b[1] - a[1], b[0] - a[0]);
+        }
+        f.te_angle_deg = degrees(0.5 * sum);
+    }
+    c.settings.chord = f.chord;
+    c.settings.solidity = f.chord / f.pitch;
+    c.settings.stagger_deg = f.stagger_deg;
+    const auto [angle, source] = exit_angle_of(s, f.te_angle_deg);
+    (void)source;
+    c.exit_angle_start = radians(angle);
+    c.inlet_angle = radians(s.inlet_flow_angle_deg);
+    if (s.solver_mode == SolverMode::CoupledKutta) {
+        try {
+            f.kutta = general_trailing_edge(*op, s.kutta_point);
+        } catch (const std::invalid_argument& error) {
+            throw CaseError(std::string("the Kutta point: ") + error.what());
+        }
+        int bs = 0, bp = 0;
+        for (const EdgeTag& e : f.mesh.tags)
+            if (e.edge == EdgeKind::Trailing) (e.surface == Surface::Suction ? bs : bp) = e.blade;
+        f.kutta_suction = sheet_point(*op, f.kutta->suction, bs);
+        f.kutta_pressure = sheet_point(*op, f.kutta->pressure, bp);
+    }
+    const FlowConditions conditions = flow_conditions(c.settings, angle);
+    std::optional<InletState> inlet;
+    if (c.settings.inlet_mach) {
+        try {
+            inlet = inlet_state(conditions, gas, f.pitch * f.inlet_b);
+        } catch (const std::invalid_argument& error) {
+            throw CaseError(std::string("the inlet state cannot be derived: ") + error.what());
+        }
+        c.inlet = inlet_data(*inlet);
+    }
+    apply_mass_flow(c, inlet);
+    c.mesh_file = std::move(f);
+    return c;
+}
+
 // v1 build_case, for a planar cascade (stream == nullptr) or a blade on its stream surface (not in v1).
 Case build_case_on(const CaseSettings& settings, const BladeSection& section, const StreamSurfaceBlade* stream)
 {
@@ -452,6 +625,16 @@ Case build_case_on(const CaseSettings& settings, const BladeSection& section, co
                                     max_threads(), std::thread::hardware_concurrency(), kMaxThreads));
     if (s.linear_solver == LinearSolverKind::Pardiso && !pardiso_available())
         throw CaseError("linear solver PARDISO: this build has no Intel MKL (pardiso_available() is false)");
+    if (s.grid_family == GridFamily::MeshFile) {  // not in v1: the mesh is the file's (build_mesh_file_case)
+        if (stream)
+            throw CaseError("a mesh-file case carries its own geometry and stream sheet: build it from the planar settings, "
+                            "not from a StreamSurfaceBlade");
+        return build_mesh_file_case(s, section);
+    }
+    if (s.kutta_point.kind != KuttaPointKind::Tags)
+        throw CaseError(std::format("the Kutta point '{}' is a setting of the mesh-file family: the Aungier grids compare "
+                                    "at their last blade station, the ENIGMAgrid H-grid at its Kutta column x_K",
+                                    kutta_point_kind_name(s.kutta_point.kind)));
     // not in v1: the stream surface and the row
     if ((s.stream_surface == StreamSurfaceKind::Layer) != (stream != nullptr))
         throw CaseError(s.stream_surface == StreamSurfaceKind::Layer
@@ -660,23 +843,7 @@ Case build_case_on(const CaseSettings& settings, const BladeSection& section, co
         }
         c.inlet = inlet_data(*inlet);
     }
-    const auto& override_ = s.mass_flow_per_depth_override;
-    if (!override_) {
-        if (!inlet) throw CaseError("no mass flow: give inlet_mach (normal use) or mass_flow_per_depth_override");
-        c.mass_flow_per_depth = inlet->mass_flow_per_depth;
-        c.mass_flow_source = kMassFlowFromInlet;
-    } else if (!inlet) {
-        c.mass_flow_per_depth = *override_;
-        c.mass_flow_source = kMassFlowOverride;
-    } else {
-        if (!(std::abs(*override_ - inlet->mass_flow_per_depth) <= kMassFlowConsistency * std::abs(inlet->mass_flow_per_depth)))
-            throw CaseError(std::format("mass_flow_per_depth_override {} contradicts the inlet Mach number {} (mdot' {}); "
-                                        "set inlet_mach None for a pure override (solver.MASS_FLOW_CONSISTENCY = {:g})",
-                                        py_repr(*override_), opt_repr(c.settings.inlet_mach),
-                                        py_repr(inlet->mass_flow_per_depth), kMassFlowConsistency));
-        c.mass_flow_per_depth = *override_;
-        c.mass_flow_source = kMassFlowChecked;
-    }
+    apply_mass_flow(c, inlet);
     return c;
 }
 
@@ -1208,10 +1375,148 @@ RunResult run_hgrid(const Case& c, RunObserver* observer, const std::atomic<bool
     return r;
 }
 
+// Not in v1: GridFamily::MeshFile, the general solver on the file's FIXED mesh (no exit rebuild: the inlet and outlet
+// relation of GeneralOperator.hpp holds on boundaries of any direction).
+RunResult run_mesh_file(const Case& c, RunObserver* observer, const std::atomic<bool>* cancel)
+{
+    const CaseSettings& s = c.settings;
+    const SolverMode mode = s.solver_mode;
+    RunResult r;
+    r.case_name = s.case_name;
+    r.mode = mode_name(mode);
+    r.stop_at_sonic = s.stop_at_sonic;
+    Recorder recorder(observer);
+    std::shared_ptr<const GeneralSolution> solution;
+    std::optional<InletState> inlet;
+    r.started = iso_now();
+    const auto wall0 = std::chrono::steady_clock::now();
+    const double cpu0 = process_cpu_seconds();
+    try {
+        if (!c.mesh_file) throw CaseError("the case has no mesh (grid family 'mesh_file' needs build_case)");
+        const MeshFileCase& f = *c.mesh_file;
+        GeneralConfig g;
+        g.flow = flow_conditions(s, degrees(c.exit_angle_start));
+        g.gas = PerfectGas(s.gamma, s.gas_constant);
+        if (s.inlet_mach) inlet = inlet_state(g.flow, g.gas, f.pitch * f.inlet_b);
+        g.iteration = iteration_settings(s);
+        g.kutta = mode == SolverMode::CoupledKutta;
+        g.kutta_point = s.kutta_point;
+        g.mass_flow_per_depth = c.mass_flow_per_depth;
+        g.linear_solver = s.linear_solver;
+        g.threads = s.threads;
+        g.cancel = cancel;
+        g.on_pass = [&](const GeneralPass& p) { recorder.update(record_of(p)); };
+        SolveInfo info;
+        info.mode = g.kutta ? "coupled" : "fixed angle";
+        info.density_tolerance = s.density_tolerance;
+        info.velocity_tolerance = s.velocity_tolerance.value_or(s.density_tolerance);
+        if (g.kutta) info.kutta_tolerance = s.kutta_tolerance;
+        info.max_passes = pass_limit(s);
+        info.exit_angle_start = c.exit_angle_start;
+        info.inlet_angle = c.inlet_angle;
+        info.mass_flow_per_depth = c.mass_flow_per_depth;
+        info.mass_flow_source = c.mass_flow_source;
+        info.n_m = f.nodes;  // a multi-block mesh: its block nodes and unknowns
+        info.n_eta = f.unknowns;
+        info.threads = s.threads;
+        info.linear_solver = linear_solver_name(s.linear_solver);
+        recorder.start(info);
+        solution = std::make_shared<const GeneralSolution>(solve_general(std::make_shared<const GeneralOperator>(f.mesh), g));
+    } catch (const GeneralCancelledError& error) {
+        solution = error.solution;
+        r.error = std::string("Cancelled: ") + error.what();
+    } catch (const GeneralSolverError& error) {
+        solution = error.solution;
+        r.error = std::string("GeneralSolverError: ") + error.what();
+    } catch (const std::exception& error) {
+        r.error = error_type_name(error) + ": " + error.what();
+    }
+    const double wall = std::chrono::duration<double>(std::chrono::steady_clock::now() - wall0).count();
+    const double cpu = process_cpu_seconds() - cpu0;
+    if (s.measure_runtime) {
+        r.runtime.wall_time_s = wall;
+        r.runtime.process_cpu_time_s = cpu;
+        r.runtime.effective_cpu_cores = wall > 0.0 ? cpu / wall : detail::nan();
+    }
+    r.runtime.logical_cpus_available = static_cast<int>(std::thread::hardware_concurrency());
+    r.runtime.threads = s.threads;
+    r.runtime.linear_solver = linear_solver_name(s.linear_solver);
+    r.records = std::move(recorder.records);
+    r.converged = r.error.empty() && solution && solution->converged;
+    r.status = r.converged ? "converged" : "failed: " + r.error.substr(0, r.error.find(':'));
+    recorder.finish(r.converged, r.error);
+    if (solution && solution->op && c.mesh_file) {
+        const GeneralSolution& sol = *solution;
+        const GeneralOperator& op = *sol.op;
+        const MeshFileCase& f = *c.mesh_file;
+        r.iterations = sol.iterations;
+        MeshFileRunData d;
+        for (int b = 0; b < static_cast<int>(f.mesh.blocks.size()); ++b) {
+            const MeshBlock& B = f.mesh.blocks[static_cast<std::size_t>(b)];
+            GeneralBlockField bf;
+            bf.name = B.name;
+            bf.ni = B.ni;
+            bf.nj = B.nj;
+            for (int j = 0; j < B.nj; ++j)
+                for (int i = 0; i < B.ni; ++i) {
+                    const int g = op.node(b, i, j);
+                    bf.x.push_back(op.m(g));
+                    bf.y.push_back(op.r(g) * op.y(g));
+                    bf.mach.push_back(sol.mach[static_cast<std::size_t>(g)]);
+                    bf.pressure.push_back(sol.pressure[static_cast<std::size_t>(g)]);
+                }
+            d.blocks.push_back(std::move(bf));
+        }
+        const std::array<double, 4> k = file_chord(op);
+        for (const Surface side : {Surface::Suction, Surface::Pressure}) {
+            int blade = 0;
+            for (const EdgeTag& e : f.mesh.tags)
+                if (e.surface == side && e.edge == EdgeKind::Trailing) blade = e.blade;
+            GeneralSurfaceData& out = side == Surface::Suction ? d.suction : d.pressure_side;
+            for (int g : general_wall_chain(op, blade, side)) {
+                const auto p = sheet_point(op, g, blade);
+                out.x_c.push_back(chordwise(k, p));
+                out.x.push_back(p[0]);
+                out.y.push_back(p[1]);
+                out.mach.push_back(sol.mach[static_cast<std::size_t>(g)]);
+                out.pressure.push_back(sol.pressure[static_cast<std::size_t>(g)]);
+                out.W.push_back(sol.W[static_cast<std::size_t>(g)]);
+            }
+            if (inlet) out.dunavant_S = pressure_coefficient_values(out.pressure, inlet, PressureConvention::Dunavant);
+        }
+        d.chord = f.chord;
+        d.pitch = f.pitch;
+        d.inlet_angle = sol.inlet_angle;
+        d.exit_angle = sol.exit_angle;
+        d.mass_flow_per_depth = sol.mass_flow_per_depth;
+        d.mach_max = sol.mach.empty() ? detail::nan() : *std::max_element(sol.mach.begin(), sol.mach.end());
+        if (!sol.passes.empty()) {
+            d.inlet_mass_flow_error = sol.passes.back().inlet_mass_flow_error;
+            d.outlet_mass_flow_error = sol.passes.back().outlet_mass_flow_error;
+        }
+        d.kutta = f.kutta;
+        d.kutta_suction = f.kutta_suction;
+        d.kutta_pressure = f.kutta_pressure;
+        d.W_ss = sol.kutta ? sol.kutta->W_ss : detail::nan();
+        d.W_ps = sol.kutta ? sol.kutta->W_ps : detail::nan();
+        d.kutta_residual = sol.kutta ? sol.kutta->residual : detail::nan();
+        d.kutta_normalized = sol.kutta ? sol.kutta->normalized : detail::nan();
+        r.mesh_file = std::move(d);
+    }
+    if (c.inlet) {
+        try {
+            r.chord_reynolds = c.inlet->density * c.inlet->speed * s.chord / sutherland_viscosity(c.inlet->temperature, s.sutherland);
+        } catch (const BoundaryLayerError&) {
+        }
+    }
+    return r;
+}
+
 }  // namespace
 
 RunResult run_case(const Case& c, RunObserver* observer, const std::atomic<bool>* cancel)
 {
+    if (c.settings.grid_family == GridFamily::MeshFile) return run_mesh_file(c, observer, cancel);
     if (c.settings.grid_family == GridFamily::EnigmaHGrid) return run_hgrid(c, observer, cancel);
     if (c.settings.te_condition == TeCondition::GostelowFairing) return run_gostelow(c, observer, cancel);
     return run_on_grid(c, std::make_shared<const Grid>(c.grid), c.settings.solver_mode, degrees(c.exit_angle_start),
@@ -1368,9 +1673,72 @@ std::string format_record(const PassRecord& r)
                        r.linear_residual);
 }
 
+namespace {
+
+// not in v1: the Kutta point of a mesh-file case in words
+std::string kutta_point_text(const KuttaPoint& p)
+{
+    switch (p.kind) {
+    case KuttaPointKind::Tags: return "the mesh's trailing-edge tags";
+    case KuttaPointKind::WallNodesUpstream: return std::format("{} wall node(s) upstream of the trailing-edge tags", p.wall_nodes);
+    case KuttaPointKind::ChordFraction: return std::format("the wall node nearest x/c = {}", py_repr(p.x_c));
+    }
+    return "";
+}
+
+std::string kutta_nodes_text(const GeneralTrailingEdge& t)
+{
+    return std::format("SS x/c {:.6f} ({} node(s) from its tag), PS x/c {:.6f} ({} node(s) from its tag)", t.x_c_suction,
+                       t.suction_from_tag, t.x_c_pressure, t.pressure_from_tag);
+}
+
+}  // namespace
+
 std::string format_case_summary(const Case& c)
 {
     const CaseSettings& s = c.settings;
+    if (c.mesh_file) {  // not in v1: the file's geometry; the BladeGen section, grid and blade settings are not used
+        const MeshFileCase& f = *c.mesh_file;
+        std::vector<std::string> lines{rule("CASE INPUTS")};
+        auto row = [&](const std::string& label, const std::string& value, const std::string& note = "") {
+            lines.push_back(std::format("  {:34s}: {:>24s}  {}", label, value, note));
+        };
+        row("case name", s.case_name);
+        row("solver mode", mode_name(s.solver_mode));
+        row("grid family", grid_family_name(s.grid_family), "the general solver on the file's mesh (fixed)");
+        row("mesh file", f.path);
+        row("gamma", py_repr(s.gamma));
+        row("gas constant R [J/(kg K)]", py_repr(s.gas_constant));
+        row("Pt,in absolute [Pa]", py_repr(s.inlet_total_pressure));
+        row("Tt,in absolute [K]", py_repr(s.inlet_total_temperature));
+        row("chord [m]", std::format("{:.9g}", f.chord), "[file] LE tags to TE tags");
+        row("pitch [m]", std::format("{:.9g}", f.pitch), "[file] r pitch at the inlet");
+        row("solidity", std::format("{:.9g}", f.chord / f.pitch), "[file]");
+        row("stagger [deg]", std::format("{:.6f}", f.stagger_deg), "[file] the chord line");
+        row("TE wall angle [deg]", std::format("{:.6f}", f.te_angle_deg), "[file] walls over x/c 0.95 .. 0.99");
+        row("inlet Mach number M1", opt_repr(s.inlet_mach));
+        row("inlet flow angle beta1 [deg]", py_repr(s.inlet_flow_angle_deg));
+        row("mass flow per depth [kg/(m s)]", std::format("{:.9g}", c.mass_flow_per_depth), c.mass_flow_source);
+        row("first / fixed beta_out [deg]", std::format("{:.6f}", degrees(c.exit_angle_start)));
+        if (s.solver_mode == SolverMode::CoupledKutta) {
+            row("Kutta point", kutta_point_kind_name(s.kutta_point.kind), kutta_point_text(s.kutta_point));
+            if (f.kutta) row("Kutta nodes", "", kutta_nodes_text(*f.kutta));
+        }
+        row("density tolerance", py_repr(s.density_tolerance));
+        row("max density iterations", std::to_string(s.max_density_iterations));
+        row("density relaxation lambda_rho", py_repr(s.density_relaxation));
+        row("Kutta tolerance", py_repr(s.kutta_tolerance));
+        row("max Kutta iterations", std::to_string(s.max_kutta_iterations));
+        row("Kutta relaxation lambda_K", py_repr(s.kutta_relaxation));
+        row("stop at M_rel >= 1", bool_repr(s.stop_at_sonic));
+        row("linear solver", linear_solver_name(s.linear_solver));
+        row("threads", std::to_string(s.threads));
+        lines.push_back(rule());
+        std::string out;
+        for (const auto& l : lines) out += l + "\n";
+        out.pop_back();
+        return out;
+    }
     std::vector<std::string> lines{rule("CASE INPUTS")};
     auto row = [&](const std::string& label, const std::string& value, const std::string& tag = "[user]",
                    const std::string& note = "") {
@@ -1546,6 +1914,28 @@ std::string format_grid_summary(const Case& c)
     const Grid& g = c.grid;
     const CaseSettings& s = c.settings;
     std::vector<std::pair<std::string, std::string>> rows;
+    if (c.mesh_file) {  // not in v1: the file's multi-block mesh
+        const MeshFileCase& f = *c.mesh_file;
+        int blade = 0, inlet = 0, outlet = 0, periodic = 0, interface = 0;
+        for (const FaceSegment& seg : f.mesh.segments)
+            (seg.kind == SegmentKind::Blade      ? blade
+             : seg.kind == SegmentKind::Inlet    ? inlet
+             : seg.kind == SegmentKind::Outlet   ? outlet
+             : seg.kind == SegmentKind::Periodic ? periodic
+                                                 : interface)++;
+        rows.emplace_back("family", "turbolenza.mesh file, general solver, fixed mesh");
+        rows.emplace_back("file", f.path);
+        rows.emplace_back("description", f.mesh.description.substr(0, 160));
+        rows.emplace_back("blocks", std::format("{}: {} block nodes, {} unknowns", f.mesh.blocks.size(), f.nodes, f.unknowns));
+        rows.emplace_back("segments", std::format("blade {}, inlet {}, outlet {}, periodic {}, interface {}; {} connections",
+                                                  blade, inlet, outlet, periodic, interface, f.mesh.connections.size()));
+        rows.emplace_back("boundary relations", "blade walls psi = blade index; periodic psi + 1 across the pitch; inlet and "
+                                                "outlet the flow angle psi_x + T_f psi_y = 0 (any boundary direction)");
+        if (f.kutta) rows.emplace_back("Kutta nodes", kutta_nodes_text(*f.kutta));
+        std::string out = rule("GRID");
+        for (const auto& [label, value] : rows) out += std::format("\n  {:20s}: {}", label, value);
+        return out + "\n" + rule();
+    }
     if (c.hgrid) {  // not in v1: ENIGMAgrid's H-grid (HGridMesh.hpp)
         const HGridPassage& h = *c.hgrid;
         const HGridLevel& L = h.level;
@@ -1864,6 +2254,21 @@ std::string format_run_report(const RunResult& r)
                                                         e.fairing->x_int, e.kutta_residual, e.passes, e.cached ? " (cached)" : ""));
         block("Gostelow family (in the order solved)", fam);
     }
+    if (r.mesh_file) {  // not in v1
+        const MeshFileRunData& d = *r.mesh_file;
+        std::vector<std::pair<std::string, std::string>> rows{
+            {"family", "turbolenza.mesh file, general solver, fixed mesh"},
+            {"beta_in / beta_out", std::format("{:.6f} / {:.6f} deg", degrees(d.inlet_angle), degrees(d.exit_angle))},
+            {"max relative Mach", std::format("{:.4f}", d.mach_max)},
+            {"mass flow per depth", std::format("{:.9g} kg/(m s)", d.mass_flow_per_depth)},
+            {"mass-flow error", std::format("inlet {:.2e}, outlet {:.2e}", d.inlet_mass_flow_error, d.outlet_mass_flow_error)}};
+        if (d.kutta) {
+            rows.emplace_back("Kutta nodes", kutta_nodes_text(*d.kutta));
+            rows.emplace_back("W at the Kutta nodes", std::format("{:.6f} (SS) / {:.6f} (PS) m/s, eps_K {:.3e}", d.W_ss, d.W_ps,
+                                                                  d.kutta_normalized));
+        }
+        block("Grid: turbolenza.mesh file, general solver", rows);
+    }
     if (r.hgrid) {  // not in v1
         const HGridRunData& h = *r.hgrid;
         block("Grid: ENIGMAgrid H-grid, general solver",
@@ -1981,6 +2386,9 @@ std::string csv_line(const std::vector<std::string>& cells)
 
 std::vector<std::string> export_run(const RunResult& r, const Case& c, const std::string& directory, bool overwrite)
 {
+    if (c.mesh_file || r.mesh_file)
+        throw CaseError("saving a mesh-file run is not implemented (its case.json keys and solution files are not defined "
+                        "yet): the run stays in the window only");
     namespace fs = std::filesystem;
     const fs::path dir(directory);
     std::vector<std::string> files;

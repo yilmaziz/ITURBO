@@ -57,6 +57,7 @@
 #include "turbolenza/Config.hpp"
 #include "turbolenza/Convergence.hpp"
 #include "turbolenza/GeneralOperator.hpp"
+#include "turbolenza/KuttaPoint.hpp"
 #include "turbolenza/LinearSolver.hpp"
 
 #include <atomic>
@@ -71,6 +72,7 @@ namespace BladeGen::Turbolenza {
 
 enum class RotationSense { AgainstTheta, AlongTheta };
 
+
 /// omega in the +theta sense of the operator for the user's angular speed (see the file comment).
 [[nodiscard]] double theta_angular_speed(double angular_speed, RotationSense sense) noexcept;
 
@@ -83,6 +85,7 @@ struct GeneralConfig
     IterationSettings iteration;   ///< tolerances, pass limits, relaxations, stop_at_sonic
     RotationSense rotation = RotationSense::AgainstTheta;
     bool kutta = true;             ///< false: the outlet angle stays exit_angle_guess_deg
+    KuttaPoint kutta_point;        ///< where the Kutta condition compares the wall speeds (default: the TE tags)
     std::optional<double> mass_flow_per_depth;  ///< kg/(m s); needed for a rotating row, else from the inlet Mach
     LinearSolverKind linear_solver = LinearSolverKind::SparseLU;
     int threads = 1;
@@ -104,15 +107,6 @@ struct GeneralPass
     double inlet_mass_flow_error = 0.0, outlet_mass_flow_error = 0.0;  ///< |int rho W_m b r dtheta / mdot' - 1|
 };
 
-/// The two trailing-edge nodes of the Kutta condition and their geometry.
-struct GeneralTrailingEdge
-{
-    int suction = -1, pressure = -1;   ///< nodes
-    int plus = -1, minus = -1;         ///< the +theta- and -theta-facing sides (one of suction / pressure each)
-    double passage_width = 0.0;        ///< S = r (theta_- + pitch - theta_+) [m]
-    double dm = 0.0;                   ///< mean m distance to the upstream wall neighbours [m]
-    double cos_plus = 0.0, cos_minus = 0.0;
-};
 
 struct GeneralKutta
 {
@@ -153,9 +147,16 @@ public:
     using GeneralSolverError::GeneralSolverError;
 };
 
-/// The trailing-edge nodes from the mesh tags (GeneralOperatorError unless exactly one suction and one
-/// pressure trailing-edge tag on different nodes, each with an upstream wall neighbour).
-[[nodiscard]] GeneralTrailingEdge general_trailing_edge(const GeneralOperator& op);
+/// The trailing-edge nodes of the Kutta condition at `point` (GeneralOperatorError unless exactly one suction and
+/// one pressure trailing-edge tag, the two selected nodes different, each with an upstream wall neighbour; and for
+/// the other kinds a wall chain on each surface and a point that lies on it).
+[[nodiscard]] GeneralTrailingEdge general_trailing_edge(const GeneralOperator& op, const KuttaPoint& point = {});
+
+/// The wall nodes of one blade surface in order from its leading-edge tag to its trailing-edge tag, one node per
+/// node class (each the member on the surface's blade segment): the path through the surface's Blade segments,
+/// consecutive segment nodes being neighbours.  GeneralOperatorError when the surface has no tags or its segments
+/// do not join the two tags in one chain.
+[[nodiscard]] std::vector<int> general_wall_chain(const GeneralOperator& op, int blade, Surface surface);
 
 /// The Kutta residual and the correction of tan(beta_out) at the given flow.
 [[nodiscard]] GeneralKutta general_kutta(const GeneralOperator& op, const GeneralTrailingEdge& te,
