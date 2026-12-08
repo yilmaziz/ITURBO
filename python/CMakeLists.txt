@@ -36,10 +36,15 @@ if(BLADEGEN_BUILD_TESTS)
     execute_process(COMMAND ${Python_EXECUTABLE} -c "import nbclient, ipykernel, matplotlib"
                     RESULT_VARIABLE _nb_rc OUTPUT_QUIET ERROR_QUIET)
     if(_nb_rc EQUAL 0)
-        add_test(NAME python_notebooks
-                 COMMAND ${Python_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/run_notebooks.py)
-        set_tests_properties(python_notebooks PROPERTIES
-            ENVIRONMENT "PYTHONPATH=${CMAKE_BINARY_DIR}/python;MPLBACKEND=Agg;BLADEGEN_NB_STATIC=1;BLADEGEN_SOURCE_DIR=${PROJECT_SOURCE_DIR};BLADEGEN_TEST_OUTPUT=${CMAKE_BINARY_DIR}/test_output"
-            TIMEOUT 1800)
+        # one test per notebook, so that ctest -j runs them side by side (each registers its own kernelspec)
+        file(GLOB _notebooks CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/notebooks/*.ipynb)
+        foreach(_nb ${_notebooks})
+            get_filename_component(_nb_name ${_nb} NAME_WE)
+            add_test(NAME python_notebook.${_nb_name}
+                     COMMAND ${Python_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/run_notebooks.py ${_nb_name}.ipynb)
+            set_tests_properties(python_notebook.${_nb_name} PROPERTIES
+                ENVIRONMENT "PYTHONPATH=${CMAKE_BINARY_DIR}/python;MPLBACKEND=Agg;BLADEGEN_NB_STATIC=1;BLADEGEN_SOURCE_DIR=${PROJECT_SOURCE_DIR};BLADEGEN_TEST_OUTPUT=${CMAKE_BINARY_DIR}/test_output"
+                TIMEOUT 1800)
+        endforeach()
     endif()
 endif()

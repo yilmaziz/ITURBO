@@ -102,10 +102,22 @@ double d_deta_at(const Field& f, int i, int j, double deta, bool blade)
     return (3.0 * f(i, J) - 4.0 * f(i, J - 1) + f(i, J - 2)) / (2.0 * deta);
 }
 
+// Not in v1 (TransitionDifference::OneSided): d/dm at the periodic transition points (f - 1, l + 1 on eta = 0
+// and 1) one-sided inside the periodic run, the run rule of Metrics.hpp; v1's central difference elsewhere.
+double d_dm_coefficient(const Field& f, int i, int j, double dm, int first, int last, TransitionDifference rule)
+{
+    const int J = f.n_eta - 1;
+    if (rule == TransitionDifference::OneSided && (j == 0 || j == J)) {
+        if (i == first - 1) return (3.0 * f(i, j) - 4.0 * f(i - 1, j) + f(i - 2, j)) / (2.0 * dm);
+        if (i == last + 1) return (-3.0 * f(i, j) + 4.0 * f(i + 1, j) - f(i + 2, j)) / (2.0 * dm);
+    }
+    return d_dm_at(f, i, j, dm);
+}
+
 }  // namespace
 
 CoefficientFields build_coefficients(const GridMetrics& metrics, const Field& rho, double mass_flow_per_depth,
-                                     std::optional<double> c_ref, double omega)
+                                     std::optional<double> c_ref, double omega, TransitionDifference transition)
 {
     if (!metrics.grid) throw CoefficientError("build_coefficients takes a GridMetrics with its grid");
     const double mdot = mass_flow(mass_flow_per_depth);
@@ -122,6 +134,9 @@ CoefficientFields build_coefficients(const GridMetrics& metrics, const Field& rh
         throw CoefficientError(std::format("the grid has {} eta nodes; a second-order eta difference needs three", n_eta));
     std::vector<char> blade(sz(n_m), 0);
     for (int i = grid.first_blade_i; i <= grid.last_blade_i; ++i) blade[sz(i)] = 1;
+    // the one-sided transition differences reach f - 3 and l + 3: build_metrics (m_runs) already refuses periodic
+    // runs of fewer than three stations
+    const int fb = grid.first_blade_i, lb = grid.last_blade_i;
     check_density(rho, n_m, n_eta, blade);
 
     // v1 _metric_inputs
@@ -179,8 +194,8 @@ CoefficientFields build_coefficients(const GridMetrics& metrics, const Field& rh
         const int i = k / n_eta, j = k % n_eta;
         const bool b = blade[sz(i)] != 0;
         const std::size_t q = static_cast<std::size_t>(k);
-        out.D.v[q] = d_deta_at(out.A, i, j, deta, b) - d_dm_at(out.B, i, j, dm);  // Eq. 5-25
-        out.E.v[q] = d_dm_at(out.C, i, j, dm) - d_deta_at(out.B, i, j, deta, b);  // Eq. 5-26
+        out.D.v[q] = d_deta_at(out.A, i, j, deta, b) - d_dm_coefficient(out.B, i, j, dm, fb, lb, transition);  // Eq. 5-25
+        out.E.v[q] = d_dm_coefficient(out.C, i, j, dm, fb, lb, transition) - d_deta_at(out.B, i, j, deta, b);  // Eq. 5-26
     }
     finite("D", out.D, metrics, rho);
     finite("E", out.E, metrics, rho);

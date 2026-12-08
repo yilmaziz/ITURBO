@@ -15,6 +15,7 @@
 #include "turbolenza/BladeGenSource.hpp"
 #include "turbolenza/Case.hpp"
 #include "turbolenza/Diffusion.hpp"
+#include "turbolenza/Solver.hpp"
 
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
@@ -565,28 +566,71 @@ TEST_CASE("diffusion: a symmetric section at zero incidence, and incidence movin
                 CHECK(std::abs(d.inlet.W_theta) <= 1e-9 * d.inlet.W);
                 CHECK(d.DF == Approx(1.0 - d.exit.W / d.inlet.W + std::abs(d.inlet.W_theta - d.exit.W_theta) / (2.0 * d.inlet.W))
                                   .epsilon(1e-14));
-                if (family == GridFamily::EnigmaHGrid) {  // the H-grid solution is mirror-symmetric: the point is the LE point
-                    CHECK(std::abs(r.solution->exit_angle) <= 1e-6);
-                    CHECK(std::abs(p.signed_arc) <= 1e-6);
-                    CHECK(std::abs(p.y_c) <= 1e-6);
-                    CHECK(std::abs(p.signed_arc_speed) <= 1e-6);
-                } else {
-                    // Aungier's grid: its solution of this symmetric case is NOT symmetric (beta_out 2.96 deg on
-                    // very_coarse, 2.00 deg on medium, measured 2026-12-01; a finding of its own, the solver is not
-                    // changed here), so the LE point is not the expected answer; only finiteness is checked
-                    CHECK(std::isfinite(p.signed_arc));
-                    CHECK(std::isfinite(p.uncertainty));
-                }
+                // both solutions are mirror-symmetric: the point is the LE point.  Aungier's grid was not before the
+                // one-sided transition differences of Coefficients.hpp (beta_out 2.96 deg on very_coarse, 2.00 deg on
+                // medium, measured 2026-12-01 with v1's central differences)
+                CHECK(std::abs(r.solution->exit_angle) <= 1e-6);
+                CHECK(std::abs(p.signed_arc) <= 1e-6);
+                CHECK(std::abs(p.y_c) <= 1e-6);
+                CHECK(std::abs(p.signed_arc_speed) <= 1e-6);
             }
         }
         // positive incidence (beta1 > kappa_le = 0) moves the point toward the pressure side (s decreases)
         CHECK(s_of[0] > s_of[1]);
         CHECK(s_of[1] > s_of[2]);
-        if (family == GridFamily::EnigmaHGrid) {
-            CHECK(s_of[2] < 0.0);
-            CHECK(s_of[0] > 0.0);
-            CHECK(std::abs(s_of[0] + s_of[2]) <= 1e-6);  // +-4 deg are mirror images
-        }
+        CHECK(s_of[2] < 0.0);
+        CHECK(s_of[0] > 0.0);
+        CHECK(std::abs(s_of[0] + s_of[2]) <= 1e-6);  // +-4 deg are mirror images
+    }
+}
+
+TEST_CASE("symmetric section at zero incidence: the Aungier solver discharges at 0 deg; v1's central transition "
+          "differences turn the flow",
+          "[turbolenza][coefficients][symmetric][case]")
+{
+    // studies/2026-12-08-aungier-symmetry: the grid is mirror-symmetric, so the exact discrete answer is beta_out = 0
+    // and a mirror-symmetric psi.  With v1's central dB/dm, dC/dm at the periodic transition points the two images of
+    // each point get different D and E and the solve turns the flow (1.3 to 3 deg on these grids); with the
+    // one-sided differences (the default) the Kutta condition holds at beta_out = 0 from the first pass.
+    const BladeSection sym = symmetric_section();
+    for (const char* level : {"very_coarse", "coarse"}) {
+        CaseSettings s = cheap(GridFamily::Aungier);
+        s.grid_level = std::string(level);
+        s.stagger_deg = 0.0;
+        s.inlet_flow_angle_deg = 0.0;
+        s.inlet_mach = 0.3;
+        const Case c = build_case(s, sym);
+        const auto grid = std::make_shared<const Grid>(c.grid);
+        SolverConfig config;
+        config.flow.inlet_mach = s.inlet_mach;
+        config.flow.inlet_angle_deg = 0.0;
+        config.flow.inlet_absolute_total_pressure = s.inlet_total_pressure;
+        config.flow.inlet_absolute_total_temperature = s.inlet_total_temperature;
+        config.gas = PerfectGas(s.gamma, s.gas_constant);
+        config.iteration.density_tolerance = 1e-9;
+        config.iteration.kutta_tolerance = 1e-9;
+        config.iteration.max_density_iterations = 4000;
+        config.iteration.max_kutta_iterations = 4000;
+        config.iteration.density_relaxation = 0.5;
+        config.iteration.kutta_relaxation = 0.5;
+        REQUIRE(config.iteration.transition_difference == TransitionDifference::OneSided);  // the default
+        const Solution fixed = solve_coupled(grid, config, s.chord);
+        config.iteration.transition_difference = TransitionDifference::CentralV1;
+        const Solution v1 = solve_coupled(grid, config, s.chord);
+        REQUIRE(fixed.converged);
+        REQUIRE(v1.converged);
+        const double deg = 180.0 / kPi;
+        std::printf("  symmetric %s: beta_out %.3e deg (one-sided, %d passes), %.6f deg (central_v1, %d passes)\n", level,
+                    fixed.exit_angle * deg, fixed.iterations, v1.exit_angle * deg, v1.iterations);
+        CHECK(std::abs(fixed.exit_angle * deg) <= 1e-7);
+        CHECK(std::abs(v1.exit_angle * deg) >= 0.5);
+        // the stream function is mirror-symmetric: psi(i, j) + psi(i, J - j) = psi(i, 0) + psi(i, J)
+        const int J = grid->n_eta() - 1;
+        double worst = 0.0;
+        for (int i = 0; i < grid->n_m(); ++i)
+            for (int j = 0; j <= J; ++j)
+                worst = std::max(worst, std::abs(fixed.psi(i, j) + fixed.psi(i, J - j) - fixed.psi(i, 0) - fixed.psi(i, J)));
+        CHECK(worst <= 1e-9);
     }
 }
 
@@ -714,6 +758,9 @@ TEST_CASE("diffusion: the run report and run_summary.json of 98b96d9 are unchang
     for (const char* name : {"aungier", "hgrid"}) {
         CaseSettings s = cheap(family == 0 ? GridFamily::Aungier : GridFamily::EnigmaHGrid);
         s.case_name = "dump";
+        // 98b96d9 ran v1's central m-differences at the periodic transition points (the symmetric-discharge fix
+        // made them one-sided: beta_out 25.413 -> 26.079 deg on this case); the regression pins v1's solve
+        s.transition_difference = TransitionDifference::CentralV1;
         const Case c = build_case(s, emery());
         const RunResult r = run_case(c);
         REQUIRE(r.converged);

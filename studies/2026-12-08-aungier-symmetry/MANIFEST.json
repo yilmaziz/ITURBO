@@ -1,0 +1,162 @@
+{
+  "study": "2026-12-08-aungier-symmetry",
+  "question": "Why does the Aungier grid family give beta_out != 0 on a symmetric section at zero incidence?",
+  "written": "2026-12-08T12:30:04+03:00",
+  "code": {
+    "repository": "BladeGen (ITURBO)",
+    "head": "e06d17ed5b90ffc07909ee4ebd6d9cb642b2fbb1",
+    "head_describe": "e06d17e 2026-12-03T19:05:33+03:00 Merge docs/readme-iturbo: README for ITURBO; geometry reference moved to docs/bladegen.md (PR #12)",
+    "working_tree_status": [
+      "M tests/CMakeLists.txt",
+      "?? output/",
+      "?? studies/",
+      "?? tests/turbolenza/analytical_verification.md",
+      "?? tests/turbolenza/test_analytical_verification.cpp",
+      "?? tests/turbolenza/uniform_channel_pdf.py",
+      "?? tests/turbolenza/uniform_channel_plots.cpp"
+    ],
+    "libraries": {
+      "turbolenza_core.lib": {
+        "sha256": "19b4dbac914f4886f82b47f4bfcb08e581cd6ea243a6bb7131905ac0a9f8b25f",
+        "modified": "2026-12-03T10:56:56+03:00"
+      },
+      "turbolenza_bladegen.lib": {
+        "sha256": "338291b71070ffeae6092816348563b8eb24e4bbeec9479d6ba17a011f56febe",
+        "modified": "2026-12-03T10:57:05+03:00"
+      },
+      "bladegen_core.lib": {
+        "sha256": "6818b10d895771c03d38b015f4443b7b2d52d63eabc43d50084993151e59f2cd",
+        "modified": "2026-12-03T10:57:05+03:00"
+      },
+      "enigma_port.lib": {
+        "sha256": "7c370320205b5d550237f1534f50084741aa8cdc8f3248791bf6f951ff959921",
+        "modified": "2026-12-03T10:56:09+03:00"
+      }
+    },
+    "note": "The drivers link the release libraries of build/windows-msvc-release. They were built 2026-12-03 ~10:57, before HEAD e06d17e (19:05); src/, apps/, cmake/ and CMakeLists.txt are identical between 6e80c5b (the v1.0.6 merge, the last commit before the build) and e06d17e, so the libraries are of the v1.0.6 sources. Whether the work tree was clean at build time was not recorded. The working-tree changes listed above touch tests only.",
+    "repository_files_changed_by_this_study": "none (this folder is untracked, not committed)"
+  },
+  "tools": {
+    "compiler": "MSVC 19.51.36260 x64 (VS 18 BuildTools), flags of compile_commands.json, see build.cmd",
+    "python": "3.15.0 matplotlib 3.11.2; reportlab 5.1.3 (steps 1, 3), 5.1.0 (day 2, C:/Python315)",
+    "runtime": "conda env bladegen (MKL, TBB, OCCT DLLs on PATH, see run.cmd)"
+  },
+  "case": {
+    "section": "NACA 65-(0A10)10 kovach_sandercock (designer NACA 65, cl0 0, t/c 0.10)",
+    "stagger_deg": 0,
+    "solidity": 1,
+    "chord_m": 0.5,
+    "inlet_angle_deg": 0,
+    "inlet_mach": 0.3,
+    "grid_family": "aungier",
+    "levels": [
+      "very_coarse",
+      "coarse",
+      "medium",
+      "fine",
+      "very_fine"
+    ],
+    "edge_nodes": "inside"
+  },
+  "case_day2_cambered": {
+    "section": "NACA 65-(12A10)10 kovach_sandercock (designer NACA 65, cl0 1.2, t/c 0.10)",
+    "stagger_deg": 33,
+    "solidity": 1,
+    "chord_m": 0.5,
+    "inlet_angle_deg": 45,
+    "inlet_mach": 0.5,
+    "grid_family": "aungier",
+    "levels": "very_coarse .. very_fine",
+    "edge_nodes": "inside"
+  },
+  "steps": {
+    "step1_same_nodes": {
+      "command": "build.cmd && run.cmd out && python figures.py out && python report.py out <pdf>",
+      "report": "reports/TURBOlenza_day1_step1_same_nodes.pdf",
+      "result": "grid mirror-symmetric to 1.7e-15; general operator on the same nodes beta_out <= 9e-12 deg; Aungier operator 0.88..2.11 deg, TE wall-speed imbalance 13-36 % at fixed angle 0"
+    },
+    "step3_matrix_mirror": {
+      "command": "build.cmd && run.cmd out && python figures.py out && python report.py out <pdf>",
+      "report": "reports/TURBOlenza_day1_step3_matrix_rows.pdf",
+      "result": "only rows (f-1, J) and (l+1, J) break the mirror on all levels; cause D = dA/deta - dB/dm with dB/dm crossing the transition: two images, +-D; mean of images -> symmetric to 1e-12"
+    },
+    "day2_one_sided": {
+      "command": "build.cmd && run.cmd out && build_dump.cmd && run_dump.cmd out very_coarse && python figures_day2.py out && python figures_general.py out && python report_day2.py out <pdf> && python report_general.py out <pdf>",
+      "how": "Coefficients_patched.cpp (a copy of src/turbolenza/Coefficients.cpp with dm_variant, variants 0..4 via g_dvariant) compiled into the driver; its symbols replace the library's Coefficients.obj at link time (static libraries). v0 reproduces step 1 (1.507916 deg). Repository unchanged.",
+      "reports": [
+        "reports/TURBOlenza_day2_one_sided_transitions.pdf",
+        "reports/TURBOlenza_general_curvilinear_solver.pdf"
+      ],
+      "result": "v2 (one-sided dB/dm, dC/dm into the periodic run at the periodic transition points only): symmetric beta_out < 1e-9 deg on all levels (Kutta 32 passes); cambered closest to the general operator on every level (-0.35..-0.59 deg; today -0.42..-1.30; mean of images -1.79..-2.74); one-sided along whole stations (v3) or everywhere (v4) wrong (+2..+5 deg, sonic)"
+    }
+  },
+  "files": {
+    "day2_one_sided/build.cmd": "e67106e6caa01612c78326fd43839eb834630141b42a5e25bd59eb44d60af444",
+    "day2_one_sided/build.log": "0bc7c032942a8c359ea61e2b3d0803004490fb85e5d5a5e1932338eb7cd1dbd8",
+    "day2_one_sided/build_dump.cmd": "bbaa6e8de04091074a4f896bd320027668f172e7b1c240452ebc7a513c57dd67",
+    "day2_one_sided/Coefficients_patched.cpp": "1867abace08cf6c2bc9e6ffbe05a4d49721c2591853fc46a1632eb372fa1a4c7",
+    "day2_one_sided/day2.cpp": "210a260dce15a7e9c22061e3bb3a518caff7e567338b3ec5c805d9ec9da4dca9",
+    "day2_one_sided/dump_cv.cpp": "5185f59d5f1efbc56e00be862be76c9ba0b9d8a49ffcbad1ce002fe0953e5ee1",
+    "day2_one_sided/figures_day2.py": "f09c2e4c406b913c61159ab97f0fd1d093c3dd208aede735d7c122a51debc6b6",
+    "day2_one_sided/figures_general.py": "70e40d21fd40883bc733dca3b0da02b54daa2b437d993077d2ff94d51df05d55",
+    "day2_one_sided/out/cv_very_coarse.csv": "671287ae204e9e734e02a31b424e06b5fe031ca21ea5c66fc4d84487847c079a",
+    "day2_one_sided/out/day2.csv": "fed5f2347505b217929b5382d60fa17b2f38e6b2bc809469a9ccf3137e400b83",
+    "day2_one_sided/out/fig_beta_levels.png": "69303eeb744d083516b085c8352dbb1a0d2611e14b55dc0d916c555d6be3d8a7",
+    "day2_one_sided/out/fig_cv.png": "1d80939385a3883827201ab535b3ba45ec61abf4e5cd6376e66693167228b59b",
+    "day2_one_sided/out/fig_mach.png": "aa731072af15041d0cb07ade044754ad6b7628ca15b8d9a16cf3120849818fbd",
+    "day2_one_sided/out/grid_very_coarse.csv": "ddb6486f6094e9d94f250e254cfa6e0727b6b7a743bad9634b493a985d322200",
+    "day2_one_sided/out/mach_cambered_v0.csv": "58de423c00dc21a7e07552eb1a39944cef47d045be35d836a4fd73034bcb3661",
+    "day2_one_sided/out/mach_cambered_v1.csv": "8c850cd583bb50cb1154b46cad512911a0857cd72592093f2005dd1d6d68eb30",
+    "day2_one_sided/out/mach_cambered_v2.csv": "a23ec55ba8efcd102dcfd61aeba092dc4f0148f0dc37a242dc531f8c61d0e854",
+    "day2_one_sided/out/mach_cambered_v3.csv": "be2f40c979daadadc04201856ddaf4ccee89f044495c5a1e3d6d9fe347344856",
+    "day2_one_sided/out/mach_symmetric_v0.csv": "8619109b0e2eec26d9aa182232104d9644109262401d56728d656b6199d0da07",
+    "day2_one_sided/out/mach_symmetric_v1.csv": "1174f2ecb6d1b210339a88a5763e60143853c2601348718f7fa4b8e54f8bbc34",
+    "day2_one_sided/out/mach_symmetric_v2.csv": "1174f2ecb6d1b210339a88a5763e60143853c2601348718f7fa4b8e54f8bbc34",
+    "day2_one_sided/out/mach_symmetric_v3.csv": "01fed30d57e0c83bcab3e71a719cb64833057f3cfd07355103c520231dc0b98a",
+    "day2_one_sided/out/mach_symmetric_v4.csv": "0ef5baf3e4d62ea5a3fe4e88a5a7f9946b8a60cb81b6a8ebcee525d350ad33e2",
+    "day2_one_sided/report_day2.py": "80383186ae6c762eafb479efa4a4d10255538e36c66de585ac8db9ad06783bd7",
+    "day2_one_sided/report_general.py": "0129e72a4689df8b79abcd632b36eed2a45decdb01169bdca9a0d5e7d6cc42e7",
+    "day2_one_sided/run.cmd": "de0dde4e85d9332338769af105d457a0550e461790b41e167fd72226e656f2cb",
+    "day2_one_sided/run.log": "77bdb433f6273369035c346e195da954d38fd3e67c7df0b8504c295a9d13e13a",
+    "day2_one_sided/run_dump.cmd": "25faeaff41499394eeaa7b4b666316cc11c8df5daab9974e5ccdc04f99d3de90",
+    "day2_one_sided/run_vc.log": "c6aa6b34cde4ba810a8c74d44df32a7f949b6f084482cd57c69ddbcb86124abb",
+    "make_manifest.py": "ac5c94093cc85ac8ac3bbac7d3fa822cddb19c4ea6a7ca38f7ba22dd03546031",
+    "README.md": "b78b30ecf6f86973f08646c94b9ea563af2e97002bfb931d0e3dc18eec295414",
+    "reports/TURBOlenza_day1_step1_same_nodes.pdf": "53e5bb946be82c327d9ea8a70b5c66fb6ed9c5d4a0ce6d26c06446693ed586d9",
+    "reports/TURBOlenza_day1_step3_matrix_rows.pdf": "1f9cc6cd27b82e98cfc78d62dafb7b477b8e49f380d2d4b912d594c788013cec",
+    "reports/TURBOlenza_day2_one_sided_transitions.pdf": "43ed229678a84a758a7a8c4ed581241dbe09b77b80e0b93a3facc941aa8cd989",
+    "reports/TURBOlenza_general_curvilinear_solver.pdf": "9cf04a9066abb7a90c7aa82b93d313d207691b161c09df06f731cb3fa478dc19",
+    "step1_same_nodes/build.cmd": "bb299683c085ec1855ee60613066a0e914eae2567c410289ac0ca1a9bb517d9c",
+    "step1_same_nodes/figures.py": "458c4e3822670e77508ad270989a6908aaae7f5b575241e2bdbbe6a1ecc7a6f2",
+    "step1_same_nodes/out/fig_beta.png": "61890b8a25462aba938379bda5f5f945d2eb2cfd006aab60bd905165ad6473d0",
+    "step1_same_nodes/out/fig_mirror.png": "414b40d08543ec4376b89a3b77219600119490b3cf739890bd10643eea2e6db0",
+    "step1_same_nodes/out/mirror_coarse.csv": "90faab6bdfb74753a598862da9d15f0f7ad0c4ecc23828dbedc452ed7ed9d8ec",
+    "step1_same_nodes/out/mirror_fine.csv": "99ff099e9e4d330d2ecc3cd6bfce34accddab9e8228ff58e41c273a0136ee609",
+    "step1_same_nodes/out/mirror_medium.csv": "f9b00dcdd1b0874513aa26521d5a748b773cbc0343235a42216119a483b687ce",
+    "step1_same_nodes/out/mirror_very_coarse.csv": "5f4d289b258ab19f40e607b6ed039161a8d06f866a08680eb5ee71b54ab27183",
+    "step1_same_nodes/out/mirror_very_fine.csv": "401b23820eca771508009d43540171021460949c7fdf2a897696d02e377c5cbe",
+    "step1_same_nodes/out/run.log": "051ba3514afbc6d77a6423672c971711d9856019b588bc0b100e0f3e8ca41c28",
+    "step1_same_nodes/out/same_nodes.csv": "3ceef6fa5fd62c603e0cef2f09627aed83a6fed467c2072561fadeae5c616c8b",
+    "step1_same_nodes/report.py": "6edd6d249775513e1967d3084b2113ea752b18e302aeaaaa31ddb536fe88f5a8",
+    "step1_same_nodes/run.cmd": "1c18af9a011a0ff7a3ae29116056a8ae128b16e9079bd4bb826224a1580da3d9",
+    "step1_same_nodes/same_nodes.cpp": "9c9cfa288f16937c2046d62e1798543ddf6dadb9e35986c3f004ca6626a69625",
+    "step3_matrix_mirror/build.cmd": "81bb7389ff3d9eea6f38d8acceadc94af93e0273d23d8518e72280a933d6c2fe",
+    "step3_matrix_mirror/figures.py": "6e76eeb5cb3a76e8651806615ef8aef588ec36dc93feb0c65934bb1cb33b544b",
+    "step3_matrix_mirror/matrix_mirror.cpp": "9949536318150fde8d43a3a03997091be9ae1dc768cba89226d066bb9a0148fb",
+    "step3_matrix_mirror/out/coefficients.csv": "916a1853a3cb0bab6342e293e380502df967b112690806fe23aad7aa64895e13",
+    "step3_matrix_mirror/out/d_experiment.csv": "feac9f5ae7959247eda039368a3226ded9c623e06b0b6780d5e0e7d78a50c070",
+    "step3_matrix_mirror/out/defect_coarse.csv": "60b6333b1467c95a1fbf183607b6c67e689dcb2edb9f985fdae94cf2ba7bb991",
+    "step3_matrix_mirror/out/defect_fine.csv": "f51e3d8e03a6280a7fa9c83aa4c044a50922d7ff9a09ea34c3bb6d95144d2874",
+    "step3_matrix_mirror/out/defect_medium.csv": "2fd94c4c2beb0af9f9c37135bc41a575bbe9da65bdeaa65336791a6e40d7bc52",
+    "step3_matrix_mirror/out/defect_very_coarse.csv": "ada28cf68510bc313c08f24b78dd7fa914ba896b5e668cba72270c0bc575dd1c",
+    "step3_matrix_mirror/out/defect_very_fine.csv": "825a96201087bee80d89acbabcd1af0a00fa28d7f40798284c75077071be1b02",
+    "step3_matrix_mirror/out/fig_d.png": "3d946cb1f4b67d00f13ff66f1f10baa853c27a8ddbb26743bdc7475de75622e6",
+    "step3_matrix_mirror/out/fig_rows.png": "bb4305fe6a2f2371a126d48ace90e05ac13a52be4e12e4675529356257e91c9d",
+    "step3_matrix_mirror/out/residuals.csv": "ba7b3673882a6ff39226a6c3bbe72d38f49aa435125907efe538ad920d003eeb",
+    "step3_matrix_mirror/out/rows.csv": "484e70612ad7c429e64a2a76a9ae6a0bbb4366b61d23880ea7542871d5552dc1",
+    "step3_matrix_mirror/out/run.log": "f338de89d226446575cd8dbbd08704196a38e222346bbffc272017ee8881a06d",
+    "step3_matrix_mirror/out/summary.csv": "28ab51792c5e9f37f8a51f16c00a4d11076f36215f593c09131b39bf53e5b2fe",
+    "step3_matrix_mirror/report.py": "9c12efee893a61adce3207f2158fd765b77f97ecf8f03064ebe9155a1cc5e883",
+    "step3_matrix_mirror/run.cmd": "980b5c3f2005ea245c162840b2fe4a4d3763f5a846ba7a9874366f85f11024a4"
+  }
+}

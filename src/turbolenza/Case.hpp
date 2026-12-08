@@ -106,6 +106,9 @@ struct CaseSettings
     /// not in v1: the TE quantity of the Kutta condition, the wall speeds (Aungier 2003 Eq. 5-34,
     /// default, bit for bit) or the averaged velocity of Aungier 2000 Eq. 13-58 (Kutta.hpp)
     KuttaForm kutta_form = KuttaForm::WallSpeeds;
+    /// not in v1: dB/dm and dC/dm at the periodic transition points (Config.hpp TransitionDifference): one-sided
+    /// inside the periodic run (default, the symmetric-discharge fix) or v1's central difference
+    TransitionDifference transition_difference = TransitionDifference::OneSided;
     /// not in v1: the TE condition (Config.hpp TeCondition).  Kutta (default): the solve above, bit for bit.
     /// GostelowFairing (solver_mode CoupledKutta only, inviscid, stationary row, an inlet Mach number): the coupled
     /// Kutta solve first (it centres the bracket and is reported beside), then converged fixed-exit solves at

@@ -98,6 +98,7 @@ struct Context
     int f = 0, l = 0;
     std::optional<double> kutta_relaxation;  // empty: fixed angle, no correction
     KuttaForm kutta_form = KuttaForm::WallSpeeds;  // not in v1: Eq. 5-34 or Eq. 13-58 (Kutta.hpp)
+    TransitionDifference transition_difference = TransitionDifference::OneSided;  // not in v1 (Coefficients.hpp)
     std::optional<InletState> inlet;
     std::string mass_flow_source;
     bool stop_at_sonic = true;
@@ -220,6 +221,7 @@ Context make_context(std::shared_ptr<const Grid> grid, const SolverConfig& confi
     mass_flow(c, *grid, config, mdot);
     c.relaxation = config.iteration.density_relaxation;
     c.kutta_form = config.iteration.kutta_form;
+    c.transition_difference = config.iteration.transition_difference;
     c.f = grid->first_blade_i;
     c.l = grid->last_blade_i;
     c.stop_at_sonic = config.iteration.stop_at_sonic;
@@ -293,7 +295,7 @@ Pass density_pass(const Field& rho, const Context& c)
 {
     Pass p;
     p.density_resident = rho;
-    p.coefficients = build_coefficients(*c.metrics, rho, c.mass_flow_per_depth, c.c_ref, c.omega);
+    p.coefficients = build_coefficients(*c.metrics, rho, c.mass_flow_per_depth, c.c_ref, c.omega, c.transition_difference);
     const AssemblyResult assembly = assemble_from_coefficients(p.coefficients, *c.metrics, *c.bcs);
     p.linear = solve_linear_system(assembly, c.linear_solver, c.threads);
     p.flow = velocity_components(p.linear.psi, rho, p.coefficients, *c.metrics, *c.bcs);

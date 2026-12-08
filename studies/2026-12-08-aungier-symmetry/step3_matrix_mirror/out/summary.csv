@@ -1,0 +1,6 @@
+level,n_m,n_eta,f,l,unknowns,max_r_all,max_r_symmetric_rows,n_rows_above_1e-10,rows_above_1e-10,psi0_mirror_max,psi0_mirror_i,coef_A_mirror,coef_B_mirror,coef_C_mirror,coef_D_mirror,coef_E_mirror
+very_coarse,77,15,26,50,1125,4.248819e-03,5.380028e-15,2,"(25 14 periodic LE transition);(51 14 periodic TE transition);",2.598162e-02,51,8.775e-14,7.951e-13,0.000e+00,7.966e-12,3.702e-15
+coarse,107,20,36,70,2100,3.596272e-03,7.136652e-15,2,"(35 19 periodic LE transition);(71 19 periodic TE transition);",1.981538e-02,71,2.127e-13,2.555e-12,0.000e+00,2.198e-11,7.130e-15
+medium,150,29,50,99,4292,2.978913e-03,4.496403e-15,2,"(49 28 periodic LE transition);(100 28 periodic TE transition);",1.245108e-02,100,1.960e-13,2.353e-12,0.000e+00,2.894e-11,1.543e-14
+fine,215,40,72,142,8520,2.519914e-03,4.507505e-14,2,"(71 39 periodic LE transition);(143 39 periodic TE transition);",9.668499e-03,143,2.923e-12,3.302e-11,0.000e+00,5.769e-10,1.221e-14
+very_fine,300,57,100,199,16986,2.025064e-03,4.321196e-14,2,"(99 56 periodic LE transition);(200 56 periodic TE transition);",2.250503e-02,200,1.214e-11,4.031e-11,0.000e+00,9.926e-10,2.727e-14

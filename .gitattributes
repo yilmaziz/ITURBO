@@ -5,3 +5,5 @@
 *.png binary
 *.step binary
 *.stp binary
+# study folders: kept byte for byte, their MANIFEST.json holds the sha256 of every file
+studies/** -text

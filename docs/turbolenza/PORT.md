@@ -55,6 +55,38 @@ correction (Aungier 2000 Eqs. 13-57 and 13-59 in our frame).
    `(n_m, n_eta)`, the v1 C order). Angles are in radians inside the code; a `_deg` name is
    degrees. The style follows BladeGen's `src/` (see `naca/Naca65.cpp`).
 
+## A departure from v1: the m-differences of B and C at the periodic transition points (2026-12-08)
+
+Rule 1 says a v1 behaviour that looks wrong goes into the report, unchanged in the code. This one is
+changed, because it makes a symmetric section at zero incidence turn the flow. The study is in
+`studies/2026-12-08-aungier-symmetry` (step 1, step 3 and day 2, with their PDFs).
+
+- **The v1 behaviour.** `coefficients.py _d_dm` takes one central stencil over the whole m range. At the
+  last inlet station f - 1 and the first exit station l + 1 it therefore reaches a blade station. Along
+  eta = 0 and eta = 1 the samples of B = mdot' tan(beta) / rho and C = mdot' S / rho change there from the
+  periodic line to a blade wall. The two images of the periodic point meet different walls: (f, 0) on the
+  suction side and (f, J) on the pressure side. So D = dA/deta - dB/dm (Eq. 5-25) and E = dC/dm - dB/deta
+  (Eq. 5-26) get two values, which differ by the wall-slope jump over 2 dm (O(1 / dm)). The periodic PDE row
+  is written once, at (i, J), and uses the eta = 1 image's value.
+- **The effect.** The Aungier grids are mirror-symmetric to 1.7e-15, but the solve gives beta_out = 1.51,
+  1.31, 0.98, 0.88 and 2.11 deg on very_coarse to very_fine for the NACA 65-010 at zero incidence. A mirror
+  test of the assembled matrix finds only these two rows asymmetric, on every level.
+- **The change** (`TransitionDifference::OneSided`, the default; `Config.hpp` IterationSettings). At those
+  points only, dB/dm and dC/dm are one-sided inside the periodic run: (3, -4, 1) / (2 dm) backward at
+  f - 1 and (-3, 4, -1) / (2 dm) forward at l + 1. This is the run rule `Metrics.hpp` already applies to
+  tan(beta), and the TE transition row to psi_m. Everywhere else the central difference is kept. Across the
+  grid kink at an interior or blade point its single-valued jump term keeps the expanded form conservative:
+  one-sided differences there were measured to drive the first blade node sonic.
+- **Measured** (full solver, tolerances 1e-9): the symmetric beta_out is below 1e-9 deg on every level. On
+  the NACA 65-(12A10)10 at stagger 33 deg and beta1 45 deg the result is closer to the general curvilinear
+  operator on every level: -0.35 to -0.59 deg from it, against -0.42 to -1.30 deg for v1. The mean of the
+  two images, the other candidate, is exact only for a symmetric blade at zero incidence, and was the
+  furthest from the general operator on the cambered blade (-1.79 to -2.74 deg).
+- **v1 bit for bit.** `TransitionDifference::CentralV1` (`CaseSettings::transition_difference`,
+  `IterationSettings::transition_difference`) keeps v1. The v1-reference coefficient test and the pinned run
+  summary of 98b96d9 use it. The run summary records the option as `/inputs/transition_difference`. Saved run
+  files do not, because their reader refuses unknown and missing keys: a loaded run uses the default.
+
 ## Not a port: the boundary layer
 
 v1 has no boundary layer. `BoundaryLayer.hpp/.cpp` (Aungier 2003 Sec. 5.6 = Aungier 2000 Ch. 15)
