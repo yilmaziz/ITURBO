@@ -1,0 +1,20 @@
+very_coarse 77x15 f 26 l 50: max |r(M psi)| 4.249e-03, symmetric rows <= 5.380e-15, 2 rows > 1e-10: (25 14 periodic LE transition);(51 14 periodic TE transition);
+   psi0 mirror 2.598e-02 at i 51; coefficient mirror A 8.8e-14 B 8.0e-13 C 0.0e+00 D 8.0e-12 E 3.7e-15
+   D experiment: max|psi - M psi| upper image 2.598e-02, lower image 2.598e-02 (|a_up + a_low| 6.828e-14), mean 3.109e-14
+   LE mean only 2.594e-02, TE mean only 6.667e-03
+coarse 107x20 f 36 l 70: max |r(M psi)| 3.596e-03, symmetric rows <= 7.137e-15, 2 rows > 1e-10: (35 19 periodic LE transition);(71 19 periodic TE transition);
+   psi0 mirror 1.982e-02 at i 71; coefficient mirror A 2.1e-13 B 2.6e-12 C 0.0e+00 D 2.2e-11 E 7.1e-15
+   D experiment: max|psi - M psi| upper image 1.982e-02, lower image 1.982e-02 (|a_up + a_low| 3.872e-13), mean 1.923e-13
+   LE mean only 1.979e-02, TE mean only 5.581e-03
+medium 150x29 f 50 l 99: max |r(M psi)| 2.979e-03, symmetric rows <= 4.496e-15, 2 rows > 1e-10: (49 28 periodic LE transition);(100 28 periodic TE transition);
+   psi0 mirror 1.245e-02 at i 100; coefficient mirror A 2.0e-13 B 2.4e-12 C 0.0e+00 D 2.9e-11 E 1.5e-14
+   D experiment: max|psi - M psi| upper image 1.245e-02, lower image 1.245e-02 (|a_up + a_low| 2.418e-13), mean 1.208e-13
+   LE mean only 1.244e-02, TE mean only 4.571e-03
+fine 215x40 f 72 l 142: max |r(M psi)| 2.520e-03, symmetric rows <= 4.508e-14, 2 rows > 1e-10: (71 39 periodic LE transition);(143 39 periodic TE transition);
+   psi0 mirror 9.668e-03 at i 143; coefficient mirror A 2.9e-12 B 3.3e-11 C 0.0e+00 D 5.8e-10 E 1.2e-14
+   D experiment: max|psi - M psi| upper image 9.668e-03, lower image 9.668e-03 (|a_up + a_low| 2.216e-12), mean 1.108e-12
+   LE mean only 9.661e-03, TE mean only 3.834e-03
+very_fine 300x57 f 100 l 199: max |r(M psi)| 2.025e-03, symmetric rows <= 4.321e-14, 2 rows > 1e-10: (99 56 periodic LE transition);(200 56 periodic TE transition);
+   psi0 mirror 2.251e-02 at i 200; coefficient mirror A 1.2e-11 B 4.0e-11 C 0.0e+00 D 9.9e-10 E 2.7e-14
+   D experiment: max|psi - M psi| upper image 2.251e-02, lower image 2.251e-02 (|a_up + a_low| 1.604e-12), mean 7.931e-13
+   LE mean only 2.250e-02, TE mean only 3.057e-03

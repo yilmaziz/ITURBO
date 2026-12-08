@@ -8,6 +8,8 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <cmath>
+#include <memory>
+#include <string>
 
 using namespace BladeGen::Turbolenza;
 
@@ -19,8 +21,10 @@ TEST_CASE("coefficients: v1 A..E from v1 metrics and density", "[turbolenza][coe
         const auto g = sref::grid(p.at("grid"));
         const GridMetrics metrics = sref::metrics(p.at("metrics"), g);
         const CoefficientFields v1 = sref::coefficients(p.at("coefficients"));
+        // v1's central m-difference at the periodic transition points (TransitionDifference::CentralV1)
         const CoefficientFields c = build_coefficients(metrics, ref::field(p.at("density_resident")),
-                                                       v1.mass_flow_per_depth, v1.c_ref);
+                                                       v1.mass_flow_per_depth, v1.c_ref, 0.0,
+                                                       TransitionDifference::CentralV1);
         const std::string tag = " pass " + std::to_string(k);
         // measured 0 for all five (the same operations in the same order as NumPy); bound 1e-15
         CHECK(sref::measure("coefficients A" + tag, ref::rel_diff(c.A, v1.A)) <= 1e-15);
@@ -60,6 +64,56 @@ TEST_CASE("coefficients: Eqs. 5-22 to 5-26 on a channel, and the chord scaling",
         CHECK(std::abs(b.C.v[q] - 3.0 * a.C.v[q]) <= 1e-13 * std::abs(b.C.v[q]));
         CHECK(std::abs(b.D.v[q] * 3.0 - a.D.v[q]) <= 1e-12 * (std::abs(a.D.v[q]) + a.A.v[q]));
     }
+}
+
+TEST_CASE("coefficients: one-sided m-differences at the periodic transition points, both images equal",
+          "[turbolenza][coefficients]")
+{
+    // A sheared channel whose density differs between the two walls of the blade stations: B = mdot tan / rho and
+    // C = mdot S / rho then differ on (f, 0) and (f, J) (and on (l, 0), (l, J)), the two walls the two images of the
+    // transition points meet.  v1's central difference gives the two images different D and E; the one-sided
+    // difference inside the periodic run gives one value, by its defining formula, and changes nothing elsewhere.
+    const int n_m = 31, n_eta = 7, f = 8, l = 20, J = n_eta - 1;
+    const auto g = std::make_shared<const Grid>(sref::channel(n_m, n_eta, f, l, 0.3, 0.7));
+    const GridMetrics m = build_metrics(g);
+    Field r(n_m, n_eta);
+    for (int i = 0; i < n_m; ++i)
+        for (int j = 0; j < n_eta; ++j) r(i, j) = 1.0 + 0.01 * i * i / 30.0 + (i >= f && i <= l ? 0.03 * j : 0.0);
+    const double mdot = 10.0, c_ref = 0.1;
+    const CoefficientFields one = build_coefficients(m, r, mdot, c_ref);  // the default
+    const CoefficientFields v1 = build_coefficients(m, r, mdot, c_ref, 0.0, TransitionDifference::CentralV1);
+    const double dm = c_ref * g->dm();
+    auto back = [&](const Field& F, int i, int j) { return (3.0 * F(i, j) - 4.0 * F(i - 1, j) + F(i - 2, j)) / (2.0 * dm); };
+    auto fwd = [&](const Field& F, int i, int j) { return (-3.0 * F(i, j) + 4.0 * F(i + 1, j) - F(i + 2, j)) / (2.0 * dm); };
+    auto central = [&](const Field& F, int i, int j) { return (F(i + 1, j) - F(i - 1, j)) / (2.0 * dm); };
+    for (const int i : {f - 1, l + 1}) {
+        const double scale_D = std::abs(one.A(i, J)), scale_E = std::abs(one.C(i, J)) / dm;
+        // one value at both images
+        CHECK(std::abs(one.D(i, 0) - one.D(i, J)) <= 1e-12 * scale_D);
+        CHECK(std::abs(one.E(i, 0) - one.E(i, J)) <= 1e-12 * scale_E);
+        // v1 differs between the images (the defect the option repairs; the test could fail without it)
+        CHECK(std::abs(v1.D(i, 0) - v1.D(i, J)) > 1e-3 * scale_D);
+        CHECK(std::abs(v1.E(i, 0) - v1.E(i, J)) > 1e-3 * scale_E);
+        for (const int j : {0, J}) {
+            // the defining formulas: only the m-difference of B (in D) and of C (in E) changes
+            const double dB = i == f - 1 ? back(one.B, i, j) : fwd(one.B, i, j);
+            const double dC = i == f - 1 ? back(one.C, i, j) : fwd(one.C, i, j);
+            CHECK(std::abs((one.D(i, j) - v1.D(i, j)) - (central(one.B, i, j) - dB)) <= 1e-12 * scale_D);
+            CHECK(std::abs((one.E(i, j) - v1.E(i, j)) - (dC - central(one.C, i, j))) <= 1e-12 * scale_E);
+        }
+    }
+    // every other node, and A, B, C everywhere, bit for bit v1
+    for (int i = 0; i < n_m; ++i)
+        for (int j = 0; j < n_eta; ++j) {
+            CHECK(one.A(i, j) == v1.A(i, j));
+            CHECK(one.B(i, j) == v1.B(i, j));
+            CHECK(one.C(i, j) == v1.C(i, j));
+            if ((i == f - 1 || i == l + 1) && (j == 0 || j == J)) continue;
+            CHECK(one.D(i, j) == v1.D(i, j));
+            CHECK(one.E(i, j) == v1.E(i, j));
+        }
+    CHECK(std::string(transition_difference_name(TransitionDifference::OneSided)) == "one_sided");
+    CHECK(std::string(transition_difference_name(TransitionDifference::CentralV1)) == "central_v1");
 }
 
 TEST_CASE("coefficients: refusals", "[turbolenza][coefficients]")

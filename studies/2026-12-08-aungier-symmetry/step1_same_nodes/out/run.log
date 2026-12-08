@@ -1,0 +1,56 @@
+section NACA 65-(0A10)10 (kovach_sandercock)  R_LE 0.00687  R_TE 0.00800
+
+== very_coarse  77 x 15  blade stations 26 .. 50  exit angle of grid0 0.000e+00 deg
+  grid mirror: max |dm| 0.000e+00, max |dy| 8.882e-16 at (32, 5)
+  A_case beta_out 1.507819 deg (conv 1) 
+  A_K    beta_out 1.507916 deg (conv 1, 174 passes)
+  A_F    beta 0: W_SS 104.661447 W_PS 91.259876 eps_K 1.368e-01, psi mirror 1.883e-02 at i 51
+  G_F    beta 0: W_SS 102.768496 W_PS 102.768496 eps_K 2.406e-14, psi mirror 9.326e-15 at i 26
+  G_K    from  0: beta_out +8.195e-13 deg (conv 1, 32 passes)
+  G_K    from +1: beta_out +1.192e-08 deg (conv 1, 198 passes)
+  G_K    from -1: beta_out -1.192e-08 deg (conv 1, 198 passes)
+  G_K    fixed mesh, from +1: beta_out +1.190e-08 deg (conv 1)
+
+== coarse  107 x 20  blade stations 36 .. 70  exit angle of grid0 0.000e+00 deg
+  grid mirror: max |dm| 0.000e+00, max |dy| 6.661e-16 at (61, 1)
+  A_case beta_out 1.305508 deg (conv 1) 
+  A_K    beta_out 1.305596 deg (conv 1, 210 passes)
+  A_F    beta 0: W_SS 103.779733 W_PS 90.185286 eps_K 1.402e-01, psi mirror 1.501e-02 at i 71
+  G_F    beta 0: W_SS 103.648010 W_PS 103.648010 eps_K 1.397e-13, psi mirror 1.732e-14 at i 70
+  G_K    from  0: beta_out +1.308e-12 deg (conv 1, 32 passes)
+  G_K    from +1: beta_out +1.042e-08 deg (conv 1, 241 passes)
+  G_K    from -1: beta_out -1.042e-08 deg (conv 1, 241 passes)
+  G_K    fixed mesh, from +1: beta_out +1.041e-08 deg (conv 1)
+
+== medium  150 x 29  blade stations 50 .. 99  exit angle of grid0 0.000e+00 deg
+  grid mirror: max |dm| 0.000e+00, max |dy| 8.327e-16 at (86, 9)
+  A_case beta_out 0.976408 deg (conv 1) 
+  A_K    beta_out 0.976479 deg (conv 1, 249 passes)
+  A_F    beta 0: W_SS 102.007257 W_PS 89.763637 eps_K 1.277e-01, psi mirror 9.861e-03 at i 100
+  G_F    beta 0: W_SS 105.537943 W_PS 105.537943 eps_K 2.484e-13, psi mirror 2.798e-14 at i 50
+  G_K    from  0: beta_out +2.627e-12 deg (conv 1, 32 passes)
+  G_K    from +1: beta_out +9.039e-09 deg (conv 1, 290 passes)
+  G_K    from -1: beta_out -9.029e-09 deg (conv 1, 290 passes)
+  G_K    fixed mesh, from +1: beta_out +9.029e-09 deg (conv 1)
+
+== fine  215 x 40  blade stations 72 .. 142  exit angle of grid0 0.000e+00 deg
+  grid mirror: max |dm| 0.000e+00, max |dy| 8.327e-16 at (90, 13)
+  A_case beta_out 0.882494 deg (conv 1) 
+  A_K    beta_out 0.882555 deg (conv 1, 304 passes)
+  A_F    beta 0: W_SS 101.466038 W_PS 88.429219 eps_K 1.373e-01, psi mirror 7.899e-03 at i 143
+  G_F    beta 0: W_SS 107.992814 W_PS 107.992814 eps_K 6.987e-13, psi mirror 6.195e-14 at i 142
+  G_K    from  0: beta_out +3.955e-12 deg (conv 1, 32 passes)
+  G_K    from +1: beta_out +8.029e-09 deg (conv 1, 356 passes)
+  G_K    from -1: beta_out -8.011e-09 deg (conv 1, 356 passes)
+  G_K    fixed mesh, from +1: beta_out +8.023e-09 deg (conv 1)
+
+== very_fine  300 x 57  blade stations 100 .. 199  exit angle of grid0 0.000e+00 deg
+  grid mirror: max |dm| 0.000e+00, max |dy| 1.721e-15 at (199, 21)
+  A_case beta_out 2.105513 deg (conv 1) 
+  A_K    beta_out 2.105568 deg (conv 1, 383 passes)
+  A_F    beta 0: W_SS 115.193108 W_PS 80.183538 eps_K 3.584e-01, psi mirror 1.861e-02 at i 200
+  G_F    beta 0: W_SS 110.412756 W_PS 110.412756 eps_K 1.486e-12, psi mirror 1.390e-13 at i 100
+  G_K    from  0: beta_out +8.670e-12 deg (conv 1, 32 passes)
+  G_K    from +1: beta_out +7.109e-09 deg (conv 1, 433 passes)
+  G_K    from -1: beta_out -7.069e-09 deg (conv 1, 433 passes)
+  G_K    fixed mesh, from +1: beta_out +7.103e-09 deg (conv 1)

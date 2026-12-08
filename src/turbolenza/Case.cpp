@@ -156,6 +156,7 @@ IterationSettings iteration_settings(const CaseSettings& s)
     it.velocity_tolerance = s.velocity_tolerance;
     it.kutta_relaxation = s.kutta_relaxation;
     it.kutta_form = s.kutta_form;
+    it.transition_difference = s.transition_difference;
     it.stop_at_sonic = s.stop_at_sonic;
     return it;
 }
@@ -1955,6 +1956,7 @@ json settings_json(const CaseSettings& s)
             {"max_kutta_iterations", s.max_kutta_iterations},
             {"kutta_relaxation", num(s.kutta_relaxation)},
             {"kutta_form", kutta_form_name(s.kutta_form)},
+            {"transition_difference", transition_difference_name(s.transition_difference)},
             {"initial_exit_angle_mode",
              s.initial_exit_angle_mode == ExitAngleStart::BladeTeAngle ? "blade_te_angle" : "manual"},
             {"initial_exit_angle_deg", num(s.initial_exit_angle_deg)},

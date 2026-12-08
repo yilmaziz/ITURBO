@@ -1,5 +1,42 @@
 # Changelog
 
+## Unreleased: symmetric-airfoil discharge-angle fix (coefficient discretization); faster CI
+
+### Fixed
+- **A symmetric section at zero incidence no longer turns the flow on the Aungier grids.** The cause was the
+  coefficient discretization. D = dA/deta - dB/dm and E = dC/dm - dB/deta (Aungier Eqs. 5-25, 5-26) took a
+  central m-difference at the last inlet and first exit periodic stations. On the periodic lines that
+  difference reaches the blade wall node of its own image, so the two images of a periodic point got
+  different coefficients, and the PDE row used one of them.
+  - The m-differences at those two points are now one-sided inside the periodic run
+    (`TransitionDifference::OneSided`, the default).
+  - Effect on the NACA 65-010 at beta1 = 0: beta_out goes from 0.9 to 2.1 deg to below 1e-9 deg on every
+    grid level, and the Kutta loop converges in about 32 passes instead of 170 to 380.
+  - Effect on cambered cascades: beta_out moves toward the general curvilinear solver. For the NACA
+    65-(12A10)10 at stagger 33 deg and beta1 45 deg it changes by +0.04 to +0.73 deg, depending on the level.
+  - `TransitionDifference::CentralV1` keeps v1's behaviour.
+  - Study and derivation: `studies/2026-12-08-aungier-symmetry`, `docs/turbolenza/PORT.md`.
+- **Tests.**
+  - New: the one-sided formula and the equality of both images (`test_coefficients`); beta_out = 0 and a
+    mirror-symmetric psi for the symmetric section on the Aungier grid, with v1's option still turning
+    the flow (`test_diffusion`).
+  - Changed: the symmetric-section stagnation test now checks the Aungier family as strictly as the
+    H-grid.
+  - Changed: the regression against the run of 98b96d9 (`test_diffusion`) pins `CentralV1`, the discretization
+    that run used.
+  - Changed: the stream-sheet test (`test_throughflow_sheet`) bounds the QN2 W_m error of each blockage
+    thickness at 1e-2 instead of ranking them. The ranking changed with the fix: before it was carried
+    1.85e-3, geometric 5.93e-3, Eq. 12-39 3.91e-3; after it is -2.26e-3, 1.79e-3, -2.25e-4. The default
+    (carried) is not changed, and the ranking is an open question.
+
+### Changed
+- **CI takes about half the time, and still runs every test.**
+  - The Release jobs run ctest on all cores (`-j 4`, macOS `-j 3`).
+  - The notebooks are one ctest each (`python_notebook.<name>`), so they run side by side.
+  - The sanitizer build runs in six shards instead of four and uses ccache, restored from main's last run.
+  - Measured on main before the change: about 56 min wall time, of which up to 22 min was serial ctest and
+    13 to 18 min a rebuild in each sanitizer shard.
+
 ## v1.0.6 — CI fixes: zero warnings on every compiler, platform-tolerant regression tests, full sanitizer run
 
 No change in what BladeGen or TURBOlenza compute. v1.0.6 makes the v1.0.5 code build and pass on every CI

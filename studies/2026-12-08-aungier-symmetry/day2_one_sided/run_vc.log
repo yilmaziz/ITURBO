@@ -1,0 +1,20 @@
+
+#### symmetric: NACA 65-(0A10)10 (kovach_sandercock), stagger 0.0, beta1 0.0, M1 0.30
+
+== symmetric very_coarse  77 x 15  blade stations 26 .. 50
+  general  beta_out +0.000000 deg (conv 1, 203 passes)
+  v0  beta_out +1.507916 deg (conv 1,  174 passes, 0.0 s)  D_le -388.6/+383.3  D_te -118.7/+96.4  |dM| ss 0.0146 ps 0.0188 le 0.0188 te 0.0146
+  v1  beta_out +0.000000 deg (conv 1,   32 passes, 0.4 s)  D_le +9.973e-11/+9.973e-11  D_te +1.428e-10/+1.428e-10  |dM| ss 0.0146 ps 0.0146 le 0.0145 te 0.0146
+  v2  beta_out -0.000000 deg (conv 1,   32 passes, 0.4 s)  D_le +2.288e-12/+2.288e-12  D_te +2.628e-12/+9.343e-12  |dM| ss 0.0146 ps 0.0146 le 0.0145 te 0.0146
+  v3  beta_out -0.000000 deg (conv 1,   32 passes, 0.4 s)  D_le -1.393e-12/-1.393e-12  D_te +6.692e-12/+1.624e-11  |dM| ss 0.0098 ps 0.0098 le 0.0098 te 0.0082
+  v4  beta_out -0.000000 deg (conv 1,   32 passes, 0.4 s)  D_le -5.969e-12/-5.969e-12  D_te +5.242e-11/+5.805e-11  |dM| ss 0.0786 ps 0.0786 le 0.0786 te 0.0025
+
+#### cambered: NACA 65-(12A10)10 (kovach_sandercock), stagger 33.0, beta1 45.0, M1 0.50
+
+== cambered very_coarse  71 x 15  blade stations 25 .. 45
+  general  beta_out +26.061989 deg (conv 1, 183 passes)
+  v0  beta_out +25.644525 deg (conv 1,  189 passes, 0.0 s)  D_le -959.8/+693.3  D_te -284.3/-17.62  |dM| ss 0.0309 ps 0.1005 le 0.1005 te 0.0186
+  v1  beta_out +24.267521 deg (conv 1,  186 passes, 1.9 s)  D_le -116.2/-116.2  D_te -132/-132  |dM| ss 0.0295 ps 0.0801 le 0.0801 te 0.0222
+  v2  beta_out +25.709784 deg (conv 1,  184 passes, 1.9 s)  D_le +69.75/+69.75  D_te -14.29/-14.29  |dM| ss 0.0297 ps 0.0842 le 0.0842 te 0.0185
+  v3  beta_out +28.058713 deg (conv 1,  183 passes, 1.9 s)  D_le +20.71/+20.71  D_te -17.05/-17.05  |dM| ss 0.1404 ps 0.0528 le 0.1404 te 0.0100
+  cambered very_coarse FAILED: pass 1: the relative Mach number reaches 1.0448 at node (25, 0), m = 0.01776: the subsonic density iteration does not apply and no transonic extension is implemented

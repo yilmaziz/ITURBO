@@ -45,6 +45,20 @@ enum class TeCondition { Kutta, GostelowFairing };
     return c == TeCondition::GostelowFairing ? "gostelow_fairing" : "kutta";
 }
 
+/// Not in v1: the m-derivatives dB/dm (in D, Eq. 5-25) and dC/dm (in E, Eq. 5-26) at the two periodic
+/// transition points, the last inlet station f - 1 and the first exit station l + 1 on eta = 0 and eta = 1
+/// (Coefficients.hpp).  "one_sided" (default since the symmetric-discharge fix): second order inside the
+/// periodic run, (3, -4, 1) / (2 dm) backward at f - 1 and (-3, 4, -1) / (2 dm) forward at l + 1, so both images
+/// of the periodic point get one value.  "central_v1": v1's central difference, which reaches the blade wall
+/// node of its own image (f, 0) or (f, J): the two images then differ by the wall-slope jump over 2 dm, and the
+/// row at (i, J) uses the eta = 1 image only, which makes a symmetric section at zero incidence turn the flow
+/// (beta_out 0.9 to 2.1 deg on the Aungier grids; studies/2026-12-08-aungier-symmetry).
+enum class TransitionDifference { OneSided, CentralV1 };
+[[nodiscard]] constexpr const char* transition_difference_name(TransitionDifference d) noexcept
+{
+    return d == TransitionDifference::CentralV1 ? "central_v1" : "one_sided";
+}
+
 /// v1 FlowConditions: the operating point.
 struct FlowConditions
 {
@@ -70,6 +84,8 @@ struct IterationSettings
     double kutta_relaxation = kKuttaRelaxation;         ///< lambda_K, 0 < lambda_K <= 1
     KuttaForm kutta_form = KuttaForm::WallSpeeds;       ///< not in v1: Eq. 5-34 (default) or Eq. 13-58
     bool stop_at_sonic = true;
+    /// not in v1: dB/dm, dC/dm at the periodic transition points (one-sided default; central_v1 is v1)
+    TransitionDifference transition_difference = TransitionDifference::OneSided;
 };
 
 /// v1 SolverConfig: everything the solver needs besides the geometry.

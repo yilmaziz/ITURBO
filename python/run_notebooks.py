@@ -1,4 +1,5 @@
-"""Execute every notebook in python/notebooks headless (ctest: python_notebooks).
+"""Execute every notebook in python/notebooks headless (ctest: python_notebook.<name>, one test per notebook;
+`run_notebooks.py <part of a name> ...` runs only the matching notebooks, no argument runs all).
 
 Each notebook runs top to bottom with BLADEGEN_NB_STATIC=1 (widgets are skipped and
 every plot is drawn once with its default values).  The run fails on any cell error
